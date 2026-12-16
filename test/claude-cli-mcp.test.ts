@@ -164,3 +164,15 @@ try {
 }
 
 console.log("claude-cli-mcp ok");
+
+{
+	const { parseClaudeCliMcpPortRange } = await import("../src/claude-cli-mcp.js");
+	assert.equal(parseClaudeCliMcpPortRange(undefined), undefined);
+	assert.equal(parseClaudeCliMcpPortRange("  "), undefined);
+	assert.deepEqual(parseClaudeCliMcpPortRange("3350"), { low: 3350, high: 3350 });
+	assert.deepEqual(parseClaudeCliMcpPortRange("3350-3359"), { low: 3350, high: 3359 });
+	assert.throws(() => parseClaudeCliMcpPortRange("abc"));
+	assert.throws(() => parseClaudeCliMcpPortRange("3359-3350"));
+	assert.throws(() => parseClaudeCliMcpPortRange("0"));
+	console.log("claude-cli MCP port range parsing passed");
+}

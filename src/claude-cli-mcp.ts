@@ -217,13 +217,7 @@ export async function startClaudeCliMcpBridge(
 		}
 	});
 
-	await new Promise<void>((resolve, reject) => {
-		httpServer.once("error", reject);
-		httpServer.listen(0, "127.0.0.1", () => {
-			httpServer.off("error", reject);
-			resolve();
-		});
-	});
+	await listenOnBridgePort(httpServer, parseClaudeCliMcpPortRange(process.env[CLAUDE_CLI_MCP_PORTS_ENV]));
 	const address = httpServer.address() as AddressInfo;
 	const url = `http://127.0.0.1:${address.port}${path}`;
 	const proxyPath = fileURLToPath(new URL("./claude-cli-mcp-proxy.js", import.meta.url));
@@ -245,4 +239,45 @@ export async function startClaudeCliMcpBridge(
 		endpoint: { url, headers },
 		close: () => closeHttpServer(httpServer),
 	};
+}
+
+export const CLAUDE_CLI_MCP_PORTS_ENV = "MOM_CLAUDE_CLI_MCP_PORTS";
+
+/**
+ * Parse an optional "LOW-HIGH" (or single "PORT") loopback port range for the bridge.
+ * Unset/blank means an ephemeral port. Hosts with UID-scoped egress firewalls set this
+ * so the Claude CLI proxy can reach the bridge through a narrow allow rule.
+ */
+export function parseClaudeCliMcpPortRange(raw: string | undefined): { low: number; high: number } | undefined {
+	const value = raw?.trim();
+	if (!value) return undefined;
+	const match = /^(\d{1,5})(?:-(\d{1,5}))?$/.exec(value);
+	if (!match) throw new Error(`Invalid ${CLAUDE_CLI_MCP_PORTS_ENV}: expected PORT or LOW-HIGH`);
+	const low = Number(match[1]);
+	const high = Number(match[2] ?? match[1]);
+	if (low < 1 || high > 65535 || low > high) throw new Error(`Invalid ${CLAUDE_CLI_MCP_PORTS_ENV}: out of range`);
+	return { low, high };
+}
+
+async function listenOnBridgePort(server: HttpServer, range: { low: number; high: number } | undefined): Promise<void> {
+	const tryListen = (port: number) =>
+		new Promise<boolean>((resolve, reject) => {
+			const onError = (error: NodeJS.ErrnoException) => {
+				if (range && error.code === "EADDRINUSE") resolve(false);
+				else reject(error);
+			};
+			server.once("error", onError);
+			server.listen(port, "127.0.0.1", () => {
+				server.off("error", onError);
+				resolve(true);
+			});
+		});
+	if (!range) {
+		await tryListen(0);
+		return;
+	}
+	for (let port = range.low; port <= range.high; port++) {
+		if (await tryListen(port)) return;
+	}
+	throw new Error(`No free Claude CLI MCP bridge port in ${range.low}-${range.high}`);
 }
