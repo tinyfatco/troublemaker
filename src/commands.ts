@@ -12,7 +12,14 @@ import { randomUUID } from "crypto";
 import type { PlatformAdapter, SlashCommandResult } from "./adapters/types.js";
 import type { AgentRunner } from "./agent.js";
 import { refreshLiveModelCatalog } from "./model-catalog-refresh.js";
-import { findModel, getCurrentModelSelection, listModels, resolveModel } from "./model-config.js";
+import {
+	describeModelListFreshness,
+	describeModelNotFound,
+	findModel,
+	getCurrentModelSelection,
+	listModels,
+	resolveModel,
+} from "./model-config.js";
 import {
 	DEFAULT_REALTIME_VOICE,
 	formatRealtimeVoiceList,
@@ -284,10 +291,15 @@ async function handleModelCommand(
 		return;
 	}
 
-	// /model list — show all available models
+	// /model list [provider] — show available models
 	if (args[0] === "list") {
-		await refreshLiveModelCatalog(workingDir);
-		const models = listModels(workingDir);
+		const only = args[1]?.toLowerCase();
+		await refreshLiveModelCatalog(workingDir, { provider: only });
+		const models = listModels(workingDir).filter((model) => !only || model.provider === only);
+		if (models.length === 0) {
+			await platform.postMessage(channelId, `No models are available for provider "${only}".`);
+			return;
+		}
 		const currentModel = resolveModel(workingDir);
 
 		const byProvider = new Map<string, typeof models>();
@@ -298,16 +310,25 @@ async function handleModelCommand(
 		}
 
 		let response = `*Available models:*\n`;
+		let truncated = false;
 		for (const [provider, providerModels] of byProvider) {
 			response += `\n*${provider}:*\n`;
-			for (const m of providerModels.slice(0, 10)) {
+			// The provider in use (or asked about) is shown in full, within reason.
+			const limit = only || provider === currentModel.provider ? 60 : 10;
+			for (const m of providerModels.slice(0, limit)) {
 				const current = m.provider === currentModel.provider && m.id === currentModel.id ? " ← current" : "";
 				response += `  ${m.id}${current}\n`;
 			}
-			if (providerModels.length > 10) {
-				response += `  _(${providerModels.length - 10} more)_\n`;
+			if (providerModels.length > limit) {
+				response += `  _(${providerModels.length - limit} more)_\n`;
+				truncated ||= !only;
 			}
+			const note = only || provider === currentModel.provider
+				? describeModelListFreshness(provider, workingDir)
+				: undefined;
+			if (note) response += `  _${note}_\n`;
 		}
+		if (truncated) response += `\nUse \`/model list <provider>\` to see one provider's models.\n`;
 
 		await platform.postMessage(channelId, response);
 		return;
@@ -316,14 +337,11 @@ async function handleModelCommand(
 	// /model <query> — refresh discovery, then switch only through the existing
 	// explicit settings path when the requested model resolves.
 	const query = args.join(" ");
-	await refreshLiveModelCatalog(workingDir);
+	await refreshLiveModelCatalog(workingDir, { query });
 	const match = findModel(query, workingDir);
 
 	if (!match) {
-		await platform.postMessage(
-			channelId,
-			`Model not found: "${query}"\n\nUse \`/model list\` to see available models.`,
-		);
+		await platform.postMessage(channelId, describeModelNotFound(query, workingDir));
 		return;
 	}
 

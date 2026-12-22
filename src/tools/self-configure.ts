@@ -38,7 +38,7 @@ import {
 import { syncHeartbeatFromSpontaneity, type HeartbeatScheduleResult } from "../heartbeat-schedule.js";
 import { cancelFollowUpSchedules, clearAllFollowUpSchedules, getFollowUpRuntimeStatus } from "../follow-ups.js";
 import { refreshLiveModelCatalog } from "../model-catalog-refresh.js";
-import { findModel } from "../model-config.js";
+import { describeModelNotFound, findModel } from "../model-config.js";
 import {
 	DEFAULT_REALTIME_VOICE,
 	normalizeRealtimeVoiceName,
@@ -230,7 +230,7 @@ function configureModel(workingDir: string, value: unknown): SelfConfigureResult
 	const query = parseString(value, "model").trim();
 	if (!query) throw new Error("model must be a non-empty string.");
 	const match = findModel(query, workingDir);
-	if (!match) throw new Error(`Model not found: ${query}. Use /model list to see available models.`);
+	if (!match) throw new Error(describeModelNotFound(query, workingDir));
 
 	const settings = loadSettingsRaw(workingDir);
 	const previousValue = settings.defaultProvider && settings.defaultModel
@@ -1210,7 +1210,7 @@ export function createSelfConfigureTool(workingDir: string, options: SelfConfigu
 				throw new Error("self_configure requires a value.");
 			}
 			const target = SELF_CONFIGURE_ALIASES[setting] ?? setting;
-			if (target === "model") await refreshLiveModelCatalog(workingDir);
+			if (target === "model") await refreshLiveModelCatalog(workingDir, { query: value });
 
 			const result = applySelfConfiguration(workingDir, setting, value, options);
 			log.logInfo(`[self_configure] ${setting} -> ${JSON.stringify(result.newValue)}`);

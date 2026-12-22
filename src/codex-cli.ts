@@ -141,9 +141,9 @@ export function getCodexCliRuntimeAuth(provider: string | undefined): string | u
 	return isCodexCliProvider(provider) ? CODEX_CLI_RUNTIME_AUTH_SENTINEL : undefined;
 }
 
-export function getCodexCliModel(modelId: string): Model<Api> | undefined {
+export function getCodexCliModel(modelId: string, name?: string): Model<Api> | undefined {
 	const id = modelId.trim();
-	return /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(id) ? createCodexCliModel(id, id === "default" ? "Codex CLI (default)" : `Codex CLI ${id}`) : undefined;
+	return /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(id) ? createCodexCliModel(id, name ?? (id === "default" ? "Codex CLI (default)" : `Codex CLI ${id}`)) : undefined;
 }
 
 export function listCodexCliModels(): Model<Api>[] {

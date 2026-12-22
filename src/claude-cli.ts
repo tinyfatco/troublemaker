@@ -25,7 +25,10 @@ import type { ToolOutputEvent } from "./tools/tool-output-stream.js";
 
 export const CLAUDE_CLI_PROVIDER = "claude-cli";
 export const CLAUDE_CLI_API = "claude-cli";
+/** Floating aliases every supported Claude Code release understands. */
 export const CLAUDE_CLI_MODEL_IDS = ["haiku", "sonnet", "opus", "fable"] as const;
+
+const CLAUDE_CLI_CONTEXT_WINDOW = 200_000;
 
 // Pi's AgentSession requires configured request auth before it calls a custom
 // stream function. This runtime-only marker satisfies that generic preflight;
@@ -55,15 +58,6 @@ interface RuntimeAuthStorage {
 		},
 	): void;
 }
-
-type ClaudeCliModelId = (typeof CLAUDE_CLI_MODEL_IDS)[number];
-
-const CLAUDE_CLI_MODELS: Record<ClaudeCliModelId, Model<Api>> = {
-	haiku: createClaudeCliModel("haiku", "Claude Code Haiku"),
-	sonnet: createClaudeCliModel("sonnet", "Claude Code Sonnet"),
-	opus: createClaudeCliModel("opus", "Claude Code Opus"),
-	fable: createClaudeCliModel("fable", "Claude Code Fable"),
-};
 
 const CLAUDE_CLI_CLEAR_ENV = [
 	"ANTHROPIC_API_KEY",
@@ -123,7 +117,7 @@ export interface ClaudeCliStreamOptions {
 
 let authCache: { key: string; expiresAt: number; authenticated: boolean } | undefined;
 
-function createClaudeCliModel(id: ClaudeCliModelId, name: string): Model<Api> {
+function createClaudeCliModel(id: string, name: string): Model<Api> {
 	return {
 		id,
 		name,
@@ -133,7 +127,7 @@ function createClaudeCliModel(id: ClaudeCliModelId, name: string): Model<Api> {
 		reasoning: true,
 		input: ["text", "image"],
 		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-		contextWindow: 200_000,
+		contextWindow: id.endsWith("[1m]") ? 1_000_000 : CLAUDE_CLI_CONTEXT_WINDOW,
 		maxTokens: 64_000,
 	};
 }
@@ -169,12 +163,38 @@ export function getClaudeCliRuntimeAuth(provider: string | undefined): string | 
 	return isClaudeCliProvider(provider) ? CLAUDE_CLI_RUNTIME_AUTH_SENTINEL : undefined;
 }
 
-export function getClaudeCliModel(modelId: string): Model<Api> | undefined {
-	return CLAUDE_CLI_MODELS[modelId.trim().toLowerCase() as ClaudeCliModelId];
+export function isWellFormedClaudeCliModelId(id: string): boolean {
+	return id.length <= 128 && /^[a-z0-9][a-z0-9._-]*(\[1m\])?$/i.test(id);
+}
+
+/**
+ * Turn the ways people write a Claude version into the ID Claude Code takes:
+ * `opus-5.6`, `opus 5.6`, and `claude-opus-5.6` all mean `claude-opus-5-6`.
+ * Aliases and anything unrecognized are returned unchanged (lowercased).
+ */
+export function normalizeClaudeModelId(input: string): string {
+	const id = input.trim().toLowerCase().replace(/\s+/g, "-");
+	const match = /^(?:claude-)?(haiku|sonnet|opus|fable|mythos)(?:-(\d{1,2})(?:[.-](\d{1,2}))?(-\d{8})?)?(\[1m\])?$/.exec(id);
+	if (!match) return id;
+	const [, family, major, minor, date = "", suffix = ""] = match;
+	if (!major) return `${family}${suffix}`;
+	return `claude-${family}-${major}${minor ? `-${minor}` : ""}${date}${suffix}`;
+}
+
+/**
+ * Describe any well-formed model ID. Whether Claude Code offers it is decided
+ * at selection time (see model-config.ts); a saved selection is always passed
+ * through so an unavailable model surfaces Claude Code's own error.
+ */
+export function getClaudeCliModel(modelId: string, name?: string): Model<Api> | undefined {
+	const id = normalizeClaudeModelId(modelId);
+	if (!isWellFormedClaudeCliModelId(id)) return undefined;
+	const label = id.replace(/^claude-/, "");
+	return createClaudeCliModel(id, name ?? `Claude Code ${label[0].toUpperCase()}${label.slice(1)}`);
 }
 
 export function listClaudeCliModels(): Model<Api>[] {
-	return CLAUDE_CLI_MODEL_IDS.map((id) => CLAUDE_CLI_MODELS[id]);
+	return CLAUDE_CLI_MODEL_IDS.map((id) => getClaudeCliModel(id)!);
 }
 
 export function resolveClaudeCliCommand(env: NodeJS.ProcessEnv = process.env): string {
@@ -517,7 +537,7 @@ export function buildClaudeCliArgs(params: {
 		"--disable-slash-commands",
 		"--no-chrome",
 		"--model",
-		params.modelId,
+		normalizeClaudeModelId(params.modelId),
 		"--append-system-prompt-file",
 		params.systemPromptFile,
 	];

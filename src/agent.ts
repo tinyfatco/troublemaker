@@ -62,7 +62,7 @@ import { inferenceProgressURL } from "./inference-progress.js";
 import * as log from "./log.js";
 import { startLiveModelCatalogRefresh } from "./model-catalog-refresh.js";
 import { runWithModelCredentialGate } from "./model-auth-gate.js";
-import { resolveModelWithAuth, resolveApiKey } from "./model-config.js";
+import { getCurrentModelSelection, resolveModelWithAuth, resolveApiKey } from "./model-config.js";
 import { normalizeThinkingLevelForModel } from "./model-thinking.js";
 import { archiveAndTruncateContextFile, archiveContext, translateToHostPath } from "./runner/context-files.js";
 import {
@@ -1217,6 +1217,8 @@ async function createRunner(
 	const compactCanonical = runner.compact.bind(runner);
 	runner.run = (...args) => serializeOperation(() => runCanonical(...args));
 	runner.compact = (...args) => serializeOperation(() => compactCanonical(...args));
-	startLiveModelCatalogRefresh(workspaceDir, modelRegistry);
+	startLiveModelCatalogRefresh(workspaceDir, modelRegistry, {
+		selectedProvider: () => getCurrentModelSelection(workspaceDir).provider,
+	});
 	return runner;
 }

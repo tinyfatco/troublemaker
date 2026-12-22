@@ -51,7 +51,7 @@ import type {
 	UserInfo,
 } from "./types.js";
 import { refreshLiveModelCatalog } from "../model-catalog-refresh.js";
-import { findModel, listModels } from "../model-config.js";
+import { describeModelNotFound, findModel, listModels } from "../model-config.js";
 import {
 	DEFAULT_REALTIME_VOICE,
 	REALTIME_VOICE_OPTIONS,
@@ -512,7 +512,7 @@ Replies to the operator happen through whatever channel you were already using w
 			return this.configureThinkingLevel(originalTarget, body.value, res);
 		}
 		if (target === "model") {
-			await refreshLiveModelCatalog(this.workingDir);
+			await refreshLiveModelCatalog(this.workingDir, { query: body.value });
 			return this.configureModel(originalTarget, body.value, res);
 		}
 		if (target === REALTIME_VOICE_TARGET) {
@@ -624,7 +624,7 @@ Replies to the operator happen through whatever channel you were already using w
 				res,
 				400,
 				"model_not_found",
-				`Model not found: ${value}. Use /model list to see available models.`,
+				describeModelNotFound(value, this.workingDir),
 			);
 		}
 
@@ -1042,7 +1042,8 @@ Replies to the operator happen through whatever channel you were already using w
 	// ------------------------------------------------------------------------
 
 	private async handleDescribe(res: ServerResponse): Promise<void> {
-		await refreshLiveModelCatalog(this.workingDir);
+		// Clients may poll this, so tolerate a slightly older provider listing.
+		await refreshLiveModelCatalog(this.workingDir, { maxAgeMs: 5 * 60_000 });
 		const manager = new MomSettingsManager(this.workingDir);
 		const spontaneity = manager.getSpontaneitySettings();
 		const raw = manager.getRawSettings();

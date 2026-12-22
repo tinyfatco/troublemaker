@@ -5,6 +5,11 @@ Troublemaker's voice and chat surfaces. An explicit Codex model also works:
 `/model codex-cli/<model-id>`. The default uses the CLI's built-in model default,
 not the model in the user's config file.
 
+`/model list codex-cli` shows the models the installed CLI reports through
+`codex app-server` (`model/list`). While that list is current, a model that is
+not on it is rejected; otherwise the ID is passed through and Codex reports any
+problem.
+
 Install Codex CLI and run `codex login` as the user running Troublemaker.
 `codex login status` must succeed. No API key is copied into Troublemaker.
 The integration was verified with Codex CLI 0.154.0.
