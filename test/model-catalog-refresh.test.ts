@@ -55,6 +55,9 @@ const inheritedProvider = process.env.MOM_MODEL_PROVIDER;
 const inheritedModel = process.env.MOM_MODEL_ID;
 delete process.env.MOM_MODEL_PROVIDER;
 delete process.env.MOM_MODEL_ID;
+// Only Pi's catalog is under test: keep any CLI installed on this host out of it.
+process.env.MOM_CLAUDE_CLI_PATH = "/nonexistent/claude";
+process.env.MOM_CODEX_CLI_PATH = "/nonexistent/codex";
 
 function workspace(name: string): string {
 	const root = mkdtempSync(join(tmpdir(), `model-catalog-${name}-`));

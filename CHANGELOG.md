@@ -6,8 +6,12 @@
 
 - Terminal profiles can opt into a Pi-style live tool stream with numbered, collapsed calls and bounded redacted invocation, output, and result details; compact presentation remains the default, durable history stays compact, and final calls without a matching result remain visibly unknown or cancelled rather than being reported as successful.
 
+- Model lists and selection now come from the provider itself: Claude Code and Codex CLI report the models their installed version and login offer, and Anthropic, OpenAI, and Fireworks are asked for the account's models. New models can be listed and selected without a code change, `opus-5.6` style shorthand resolves to the full Claude ID, `/model list <provider>` shows one provider, and an unknown model's error names the available ones.
+
 ### Changed
 
+- A bare model name now prefers the provider already in use, so `/model opus` stays on `claude-cli` instead of switching to `anthropic`.
+- Downloaded catalog metadata can no longer move a built-in provider to an endpoint outside the bundled catalog.
 - Long-running residents now refresh Pi's authenticated `openai-codex` model catalog through a bounded workspace cache, so newly published models can appear without restart while offline mode, credential isolation, and explicit model selection remain unchanged.
 - Fixed Slack working-output channels now keep the existing rolling-window batch root and reconcile each surfaced tool through one bounded redacted lifecycle reply under that root; direct messages, ordinary Slack turns, and non-Slack output keep their existing compact behavior.
 - Generated heartbeat turns now occupy one subdued `Heartbeat` terminal transcript line across live and durable awareness projection, including already-running terminal clients, without exposing their schedule, task prompt, checklist, or repeated channel/user header.

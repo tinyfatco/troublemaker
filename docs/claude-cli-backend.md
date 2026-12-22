@@ -14,12 +14,23 @@ claude auth login
 claude auth status
 ```
 
-When `claude auth status` reports `loggedIn: true`, `/model` exposes exactly:
+When `claude auth status` reports `loggedIn: true`, `/model` offers the models
+that the installed Claude Code reports for that login:
 
-- `claude-cli/haiku`
-- `claude-cli/sonnet`
-- `claude-cli/opus`
-- `claude-cli/fable`
+- Floating aliases such as `claude-cli/opus` follow Claude Code's current
+  release. `haiku`, `sonnet`, `opus`, and `fable` are always accepted.
+- Full IDs such as `claude-cli/claude-opus-5-6` pin one version. The shorthand
+  `opus-5.6` (or `opus 5.6`) means the same thing, including in saved settings.
+
+Troublemaker gets this list by sending the `initialize` control request of
+Claude Code's `stream-json` protocol, the one the Claude Agent SDK uses, and
+reading the `models` it returns. No model turn runs, and hooks, tools, and MCP
+servers are off. New models appear once the installed Claude Code offers them.
+
+While that list is current, `/model` rejects a version that is not on it and
+names the ones that are. If the list cannot be obtained, a well-formed
+`claude-*` ID is accepted unverified, and Claude Code reports an unavailable
+model on the next turn. A model saved in settings is always passed through.
 
 Select one with `/model claude-cli/sonnet`, or set the resident service
 environment:

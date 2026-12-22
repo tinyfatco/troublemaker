@@ -308,15 +308,26 @@ shard per process with both `MOM_DISCORD_GATEWAY_SHARD_ID` and
 
 ### Live model catalogs
 
-Troublemaker restores Pi's cached provider catalogs at startup without network access. A long-running resident refreshes the authenticated `openai-codex` catalog in a bounded background pass, and explicit `/model list` or `/model <name>` requests await the same coalesced refresh. Successful public model metadata becomes discoverable immediately without changing the active model; selection still requires the existing explicit command or setting and takes effect on the next turn. `PI_OFFLINE` disables catalog network work while retaining Pi's already-restored cache.
+`/model list`, `/model <name>`, `self_configure`, and the operator API's model picker share one list, built from what each provider reports:
+
+| Provider | Where the list comes from |
+|----------|---------------------------|
+| `claude-cli` | The installed Claude Code, over its `stream-json` control protocol (no model turn) |
+| `codex-cli` | The installed Codex CLI, through `codex app-server` `model/list` |
+| `anthropic`, `openai`, `fireworks` | The provider's own model-list endpoint, using the configured key |
+| `openai-codex` and Pi's other built-in providers | Pi's published catalog, refreshed for `openai-codex` and the provider in use |
+
+Troublemaker starts from cached metadata without network access. A long-running resident refreshes the provider in use in a bounded background pass, and `/model` requests await the same coalesced refresh. `/model list <provider>` shows one provider in full. Discovery never changes the active model: selection needs an explicit command or setting and takes effect on the next turn.
+
+If a refresh fails, the last known list (`model-discovery.json` in the workspace) or the built-in one is used and the reply says why. `PI_OFFLINE` disables discovery. Listings supply only model names and limits. Endpoints always come from the bundled catalog, an explicit `*_BASE_URL` variable, or your `models.json`; providers customized in `models.json` are not queried.
 
 ### Claude Code CLI Models
 
 An existing Claude Code login can provide subscription-backed inference through
 `claude -p`. Troublemaker never performs this login itself. After the resident
-service user runs `claude auth login`, `/model` exposes
-`claude-cli/{haiku,sonnet,opus,fable}` and honors that user's Claude JSON
-settings. See [docs/claude-cli-backend.md](docs/claude-cli-backend.md) for the
+service user runs `claude auth login`, `/model` offers the aliases and versions
+that Claude Code reports, such as `claude-cli/opus` or `claude-cli/opus-5.6`,
+and honors that user's Claude JSON settings. See [docs/claude-cli-backend.md](docs/claude-cli-backend.md) for the
 session, permission, delivery, and security contract.
 
 ### Codex CLI Models

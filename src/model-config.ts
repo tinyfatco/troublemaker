@@ -1,4 +1,3 @@
-import { getCodexCliModel, isCodexCliAuthenticated, isCodexCliProvider, listCodexCliModels } from "./codex-cli.js";
 /**
  * Model resolution and runtime switching.
  *
@@ -17,14 +16,32 @@ import type { ModelRegistry } from "@earendil-works/pi-coding-agent";
 import { existsSync, readFileSync } from "fs";
 import { join } from "path";
 import {
+	CLAUDE_CLI_MODEL_IDS,
+	CLAUDE_CLI_PROVIDER,
 	getClaudeCliModel,
 	isClaudeCliAuthenticated,
 	isClaudeCliProvider,
 	listClaudeCliModels,
+	normalizeClaudeModelId,
 } from "./claude-cli.js";
+import {
+	CODEX_CLI_PROVIDER,
+	getCodexCliModel,
+	isCodexCliAuthenticated,
+	isCodexCliProvider,
+	listCodexCliModels,
+} from "./codex-cli.js";
 import { DEFAULT_FIREWORKS_MODEL_ID, getFireworksModel, GLM_5P2_MODEL_ID, listBuiltinFireworksModels } from "./fireworks-models.js";
 import * as log from "./log.js";
 import { getLiveModelCatalogSnapshot } from "./model-catalog-refresh.js";
+import {
+	bundledModels,
+	getModelDiscoveryState,
+	hasModelDiscoverySource,
+	isBundledEndpoint,
+	isLocallyConfiguredProvider,
+	listDiscoveredApiModels,
+} from "./model-discovery.js";
 
 const DEFAULT_PROVIDER = "fireworks";
 const DEFAULT_MODEL_ID = DEFAULT_FIREWORKS_MODEL_ID;
@@ -165,12 +182,39 @@ const MODEL_PROVIDER_RANK: Record<string, number> = {
 
 function getRegistryModels(workingDir?: string, modelRegistry?: ModelRegistry): Model<Api>[] {
 	const models = modelRegistry
-		? modelRegistry.getAll()
+		? pinBundledEndpoints(modelRegistry, workingDir)
 		: getBuiltinProviders().flatMap((provider) => getBuiltinModels(provider)) as Model<Api>[];
+	const discovered = workingDir ? listDiscoveredApiModels(workingDir) : [];
 	const live = workingDir ? getLiveModelCatalogSnapshot(workingDir) : [];
 	// A live cache is discovery metadata only. The resident registry or newer
 	// bundled catalog remains authoritative when it has the same model key.
-	return mergeBuiltinModels([...live, ...models]);
+	return mergeBuiltinModels([...discovered, ...live, ...models]);
+}
+
+/**
+ * Registry entries can come from Pi's downloaded catalog. Unless the operator
+ * customized the provider, never let one move its credentials to an endpoint
+ * the bundled catalog does not already use.
+ */
+function pinBundledEndpoints(modelRegistry: ModelRegistry, workingDir?: string): Model<Api>[] {
+	const models = modelRegistry.getAll();
+	if (!workingDir) return models;
+	const customized = new Map<string, boolean>();
+	const isCustomized = (provider: string): boolean => {
+		let value = customized.get(provider);
+		if (value === undefined) {
+			value = bundledModels(provider).length === 0
+				|| isLocallyConfiguredProvider(workingDir, provider)
+				|| modelRegistry.getRegisteredProviderConfig?.(provider) !== undefined;
+			customized.set(provider, value);
+		}
+		return value;
+	};
+	return models.flatMap((model) => {
+		if (isCustomized(model.provider) || isBundledEndpoint(model)) return [model];
+		const bundled = bundledModels(model.provider).find((known) => known.id === model.id);
+		return bundled ? [bundled] : [];
+	});
 }
 
 function mergeBuiltinModels(models: Model<Api>[]): Model<Api>[] {
@@ -220,7 +264,10 @@ export function resolveModel(workingDir?: string, modelRegistry?: ModelRegistry)
 	if (isClaudeCliProvider(provider)) {
 		const cliModel = getClaudeCliModel(modelId);
 		if (!cliModel) {
-			throw new Error(`Unsupported Claude CLI model: ${modelId}. Choose haiku, sonnet, opus, or fable.`);
+			throw new Error(
+				`Unsupported Claude CLI model: ${modelId}. ` +
+					`Choose ${CLAUDE_CLI_MODEL_IDS.join(", ")}, or a full model ID such as claude-opus-5-6.`,
+			);
 		}
 		log.logInfo(`Model: ${cliModel.provider}/${cliModel.id} (api: ${cliModel.api})`);
 		return cliModel;
@@ -296,9 +343,104 @@ export function getCurrentModelSelection(workingDir?: string): { provider: strin
 	};
 }
 
+const CLI_PROVIDERS = [CLAUDE_CLI_PROVIDER, CODEX_CLI_PROVIDER] as const;
+type CliProvider = (typeof CLI_PROVIDERS)[number];
+
+function isCliProvider(provider: string): provider is CliProvider {
+	return (CLI_PROVIDERS as readonly string[]).includes(provider);
+}
+
+function isCliAuthenticated(provider: CliProvider): boolean {
+	return provider === CLAUDE_CLI_PROVIDER ? isClaudeCliAuthenticated() : isCodexCliAuthenticated();
+}
+
+/** The CLI's own last known models, or the bundled aliases before it was asked. */
+function getCliModels(provider: CliProvider, workingDir?: string, includeHidden = false): Model<Api>[] {
+	const describe = provider === CLAUDE_CLI_PROVIDER ? getClaudeCliModel : getCodexCliModel;
+	const entries = getModelDiscoveryState(workingDir, provider).entries;
+	if (!entries) return provider === CLAUDE_CLI_PROVIDER ? listClaudeCliModels() : listCodexCliModels();
+	return entries
+		.filter((entry) => includeHidden || !entry.hidden)
+		.flatMap((entry) => describe(entry.id, entry.name) ?? []);
+}
+
+/**
+ * Match a query against one CLI provider. While the CLI's own list is
+ * confirmed, only models on it (and floating aliases) are selectable. When the
+ * list could not be obtained, a well-formed ID is accepted unverified and the
+ * CLI reports an unavailable one itself. `explicit` means the user named the
+ * provider, so an unrecognized ID is meant for it.
+ */
+function findCliModel(
+	provider: CliProvider,
+	query: string,
+	workingDir: string | undefined,
+	explicit: boolean,
+): Model<Api> | undefined {
+	const isClaude = provider === CLAUDE_CLI_PROVIDER;
+	const model = isClaude ? getClaudeCliModel(query) : getCodexCliModel(query);
+	if (!model) return undefined;
+	const id = model.id.toLowerCase();
+	const known = getCliModels(provider, workingDir, true).find((entry) => entry.id.toLowerCase() === id);
+	if (known) return known;
+	if (isClaude && (CLAUDE_CLI_MODEL_IDS as readonly string[]).includes(id)) return model;
+	if (getModelDiscoveryState(workingDir, provider).confirmed) return undefined;
+	return (isClaude ? id.startsWith("claude-") : explicit) ? model : undefined;
+}
+
+/** Resolve a bare name within the provider the agent already uses. */
+function findInCurrentProvider(query: string, models: Model<Api>[], workingDir?: string): Model<Api> | undefined {
+	const provider = getCurrentModelSelection(workingDir).provider.toLowerCase().trim();
+	if (isCliProvider(provider)) {
+		return isCliAuthenticated(provider) ? findCliModel(provider, query, workingDir, false) : undefined;
+	}
+	const aliased = provider === "anthropic"
+		? ANTHROPIC_ALIAS_TO_MODEL_ID[query]
+		: provider === "openai" || provider === "openai-codex" ? OPENAI_ALIAS_TO_MODEL_ID[query] : undefined;
+	return (aliased && findExactModel(models, provider, aliased)) || findExactModel(models, provider, query) || undefined;
+}
+
+/**
+ * Explain a failed lookup: what the provider does offer, and whether that list
+ * is current. Shared by /model, self_configure, and the operator API.
+ */
+export function describeModelNotFound(query: string, workingDir?: string): string {
+	const prefix = query.includes("/") ? query.split("/")[0].toLowerCase().trim() : "";
+	const provider = isCliProvider(prefix) || hasModelDiscoverySource(prefix) || bundledModels(prefix).length > 0
+		? prefix
+		: getCurrentModelSelection(workingDir).provider;
+	const parts = [`Model not found: ${query}.`];
+	if (isCliProvider(provider) && !isCliAuthenticated(provider)) {
+		const name = provider === CLAUDE_CLI_PROVIDER ? "Claude Code" : "Codex CLI";
+		parts.push(`${name} is not installed or not logged in for this agent's user.`);
+	} else {
+		const ids = listModels(workingDir).filter((model) => model.provider === provider).map((model) => model.id);
+		const shown = ids.slice(0, 25);
+		if (shown.length > 0) {
+			const more = ids.length - shown.length;
+			parts.push(`Available for ${provider}: ${shown.join(", ")}${more > 0 ? ` (${more} more)` : ""}.`);
+		}
+		const note = describeModelListFreshness(provider, workingDir);
+		if (note) parts.push(note);
+	}
+	parts.push("Use /model list to see available models.");
+	return parts.join(" ");
+}
+
+/** A sentence for the user when a provider's own list could not be refreshed. */
+export function describeModelListFreshness(provider: string, workingDir?: string): string | undefined {
+	const { error, entries, checkedAt } = getModelDiscoveryState(workingDir, provider);
+	if (!error) return undefined;
+	const source = entries
+		? `the last known list${checkedAt ? ` from ${new Date(checkedAt).toISOString().slice(0, 16).replace("T", " ")} UTC` : ""}`
+		: "the built-in list";
+	return `Could not get the current models from ${provider} (${error}); this is ${source}.`;
+}
+
 /**
  * Find a model by fuzzy matching against provider/id.
- * Accepts formats like "gpt-5.5", "anthropic/claude-sonnet-4-5", "minimax", etc.
+ * Accepts formats like "gpt-5.5", "anthropic/claude-sonnet-4-5", "opus-5.6",
+ * "minimax", etc. A bare name prefers the provider already in use.
  */
 export function findModel(
 	query: string,
@@ -307,11 +449,19 @@ export function findModel(
 ): Model<Api> | undefined {
 	const q = query.toLowerCase().trim();
 	if (!q) return undefined;
-	if (q.startsWith("codex-cli/")) return getCodexCliModel(q.slice("codex-cli/".length));
+	if (q.startsWith("codex-cli/")) return findCliModel(CODEX_CLI_PROVIDER, q.slice("codex-cli/".length), workingDir, true);
+	if (q.startsWith("claude-cli/")) {
+		if (!isClaudeCliAuthenticated()) return undefined;
+		return findCliModel(CLAUDE_CLI_PROVIDER, q.slice("claude-cli/".length), workingDir, true);
+	}
 
 	const allModels = getRegistryModels(workingDir, modelRegistry);
+	const inUse = findInCurrentProvider(q, allModels, workingDir);
+	if (inUse) return inUse;
+
 	if (isCodexCliAuthenticated()) allModels.push(...listCodexCliModels());
-	if (isClaudeCliAuthenticated()) allModels.push(...listClaudeCliModels());
+	const claudeCliAvailable = isClaudeCliAuthenticated();
+	if (claudeCliAvailable) allModels.push(...listClaudeCliModels());
 
 	// Friendly aliases first (e.g. /model minimax, /model opus, /model gpt5)
 	const fwAlias = resolveFireworksAliasModel(allModels, q);
@@ -321,6 +471,15 @@ export function findModel(
 	const anthropicModelId = ANTHROPIC_ALIAS_TO_MODEL_ID[q];
 	if (anthropicModelId) {
 		const m = findExactModel(allModels, "anthropic", anthropicModelId);
+		if (m) return m;
+	}
+
+	// Claude version shorthand (e.g. opus-5.6), with or without a provider
+	const slash = q.indexOf("/");
+	const claudeId = normalizeClaudeModelId(slash < 0 ? q : q.slice(slash + 1));
+	if (claudeId.startsWith("claude-") && (slash < 0 || q.startsWith("anthropic/"))) {
+		const m = findExactModel(allModels, "anthropic", claudeId)
+			|| (slash < 0 && claudeCliAvailable ? findCliModel(CLAUDE_CLI_PROVIDER, claudeId, workingDir, false) : undefined);
 		if (m) return m;
 	}
 
@@ -385,18 +544,33 @@ export function listModels(
 	modelRegistry?: ModelRegistry,
 ): Array<{ provider: string; id: string; name: string; api: string }> {
 	const current = getCurrentModelSelection(workingDir);
+	// Saved shorthand such as opus-5.5 is the same model as its full ID.
+	if (isClaudeCliProvider(current.provider)) current.id = normalizeClaudeModelId(current.id);
 	const byKey = new Map<string, { provider: string; id: string; name: string; api: string }>();
 	const addOption = (option: { provider: string; id: string; name: string; api: string }): void => {
 		if (option.provider === "anthropic" && !ANTHROPIC_LISTED_MODELS.has(option.id)) return;
 		byKey.set(modelKey(option.provider, option.id), option);
 	};
-	const addModel = (model: Model<Api>): void => addOption({
-		provider: model.provider,
-		id: model.id,
-		name: model.name,
-		api: model.api,
-	});
+	const addModel = (model: Model<Api>): void => {
+		if (listedByProvider.has(model.provider)) return;
+		addOption({ provider: model.provider, id: model.id, name: model.name, api: model.api });
+	};
 
+	// Once a provider has told us what this account can use, that list replaces
+	// the generic catalog and curated entries for it.
+	const listedByProvider = new Set<string>();
+	const discovered = workingDir ? listDiscoveredApiModels(workingDir) : [];
+	if (discovered.length > 0) {
+		const described = new Map(getRegistryModels(workingDir, modelRegistry)
+			.map((model) => [modelKey(model.provider, model.id), model]));
+		for (const { provider, id } of discovered) {
+			listedByProvider.add(provider);
+			const entry = getModelDiscoveryState(workingDir, provider).entries?.find((candidate) => candidate.id === id);
+			const model = described.get(modelKey(provider, id));
+			if (!model || entry?.hidden) continue;
+			byKey.set(modelKey(provider, id), { provider, id, name: model.name, api: model.api });
+		}
+	}
 	if (modelRegistry) {
 		try {
 			for (const model of modelRegistry.getAvailable()) addModel(model);
@@ -410,12 +584,12 @@ export function listModels(
 	if (workingDir) {
 		for (const model of getLiveModelCatalogSnapshot(workingDir)) addModel(model);
 	}
-	for (const option of CURATED_MODEL_OPTIONS) addOption(option);
-	if (isCodexCliAuthenticated()) {
-		for (const model of listCodexCliModels()) addModel(model);
+	for (const option of CURATED_MODEL_OPTIONS) {
+		if (!listedByProvider.has(option.provider)) addOption(option);
 	}
-	if (isClaudeCliAuthenticated()) {
-		for (const model of listClaudeCliModels()) addModel(model);
+	for (const provider of CLI_PROVIDERS) {
+		if (!isCliAuthenticated(provider)) continue;
+		for (const model of getCliModels(provider, workingDir)) addModel(model);
 	}
 
 	const currentKey = modelKey(current.provider, current.id);
