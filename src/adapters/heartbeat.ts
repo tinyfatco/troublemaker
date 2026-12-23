@@ -20,7 +20,7 @@ import { appendFileSync, existsSync, readFileSync } from "fs";
 import { join } from "path";
 import * as log from "../log.js";
 import type { ChannelStore } from "../store.js";
-import type { ChannelInfo, MomContext, MomEvent, MomHandler, PlatformAdapter, UserInfo } from "./types.js";
+import type { ChannelInfo, MomContext, MomEvent, MomHandler, PlatformAdapter, RunResult, UserInfo } from "./types.js";
 
 export const HEARTBEAT_CHANNEL_ID = "heartbeat";
 
@@ -158,7 +158,7 @@ If nothing needs attention, note a brief thought and go back to sleep. Avoid say
 		return true;
 	}
 
-	async runScheduledEvent(event: MomEvent): Promise<void> {
+	async runScheduledEvent(event: MomEvent): Promise<RunResult | void> {
 		const heartbeat = this.readHeartbeatFile();
 		if (heartbeat.exists && isEffectivelyEmpty(heartbeat.content)) {
 			log.logInfo("Heartbeat skipped (HEARTBEAT.md empty)");
@@ -168,7 +168,7 @@ If nothing needs attention, note a brief thought and go back to sleep. Avoid say
 			event.text += `\n\n## Heartbeat Checklist\n${heartbeat.content.trim()}`;
 			log.logInfo("Heartbeat: injected HEARTBEAT.md content");
 		}
-		await this.handler.handleEvent(event, this, true);
+		return this.handler.handleEvent(event, this, true);
 	}
 
 	private async processQueue(): Promise<void> {

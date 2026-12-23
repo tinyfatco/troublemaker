@@ -103,8 +103,9 @@ export interface AgentSettingsSnapshot {
 const DEFAULT_FETCH_TIMEOUT_MS = 8000;
 const OPERATOR_FETCH_TIMEOUT_MS = 75000;
 const EMBED_TOKEN_STORAGE_PREFIX = 'troublemaker.embedToken.';
-const HOSTD_APP_PROXY_PREFIX = '/api/troublemaker';
-const HOSTD_APP_UI_PREFIX = `${HOSTD_APP_PROXY_PREFIX}/ui`;
+// The product serves this UI for an account's own agent, or for one agent in a
+// customer box: /api/u/<box>/<agent>/ui/. API calls stay under the same prefix.
+const HOSTD_APP_UI_RE = /^(\/api\/troublemaker|\/api\/u\/[a-z0-9]{10}\/[a-z0-9][a-z0-9_-]{0,63})\/ui(?:\/|$)/;
 const HOSTD_APP_PROJECT_RE = /^[a-z0-9][a-z0-9-]{0,62}$/;
 const HOSTD_APP_CONSOLE_ROUTES = new Map([
   ['/status', 'status'],
@@ -163,11 +164,12 @@ export function isEmbedMode(): boolean {
 }
 
 export function isHostdAppMode(pathname = window.location.pathname): boolean {
-  return pathname === HOSTD_APP_UI_PREFIX || pathname.startsWith(`${HOSTD_APP_UI_PREFIX}/`);
+  return HOSTD_APP_UI_RE.test(pathname);
 }
 
 export function hostdAppConsoleUrl(endpoint: string, pageHref = window.location.href): string {
   const page = new URL(pageHref);
+  const prefix = page.pathname.match(HOSTD_APP_UI_RE)?.[1] ?? '/api/troublemaker';
   const target = new URL(endpoint, 'https://troublemaker.invalid');
   const route = HOSTD_APP_CONSOLE_ROUTES.get(target.pathname);
   if (!route) throw new Error(`Unsupported Hostd app console endpoint: ${target.pathname}`);
@@ -175,7 +177,7 @@ export function hostdAppConsoleUrl(endpoint: string, pageHref = window.location.
   const project = page.searchParams.get('project');
   if (project && HOSTD_APP_PROJECT_RE.test(project)) target.searchParams.set('project', project);
   const search = target.searchParams.toString();
-  return `${HOSTD_APP_PROXY_PREFIX}/${route}${search ? `?${search}` : ''}`;
+  return `${prefix}/${route}${search ? `?${search}` : ''}`;
 }
 
 function appendEmbedToken(url: string): string {

@@ -29,9 +29,26 @@ function relationshipFactoryOwner(factory) {
 	};
 }
 
+/**
+ * A crew shares its principal's projects, and two agents deploying one site would
+ * overwrite each other. Only the principal's own target keeps site authority.
+ * A removed agent leaves its context behind, so one reached only through the app
+ * stays without authority whatever the bindings now say.
+ */
+function crewMemberWithoutSites(config, store, scope, target, contextId) {
+	const principal = scope.emailAddress && config.routing.knownPrincipals.find(
+		(candidate) => candidate.email === scope.emailAddress,
+	);
+	if (!principal || principal.targetId === target.id) return false;
+	if ((config.webApp?.accountBindings ?? []).some((binding) => (
+		binding.principalEmail === principal.email && binding.agent.targetId === target.id
+	))) return true;
+	return store.listRoutesForContext(contextId, target.id).every((route) => route.source === "web-app");
+}
+
 function contextScope(config, store, target, contextId, routingKey) {
 	const scope = store.getContextScope(contextId, target.id);
-	if (!scope) return null;
+	if (!scope || crewMemberWithoutSites(config, store, scope, target, contextId)) return null;
 	const configuredOwner = configuredScopeOwner(config, scope, routingKey);
 	const relationshipFactory = store.getSiteRelationshipFactory?.(contextId);
 	if (

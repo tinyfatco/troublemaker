@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { RuntimeManager } from "../src/runtime.mjs";
 import { EventScheduler } from "../src/scheduler.mjs";
 import { HostStore } from "../src/store.mjs";
 
@@ -335,6 +336,58 @@ test("scheduler startup applies its configured attempt limit before pumping", as
 		assert.equal(subject.store.getEvent("event-configured-exhaustion").status, "dead");
 		assert.equal(subject.store.status().queuedEvents, 0);
 		assert.equal(delivered, 0, "exhausted work is terminal before the scheduler pump");
+	} finally {
+		subject.close();
+	}
+});
+
+test("an event waits for a runtime slot without using up its attempts", async () => {
+	const subject = fixture();
+	try {
+		const target = { id: "operator" };
+		const config = {
+			scheduler: { maxConcurrent: 1, leaseSeconds: 60, turnLeaseSeconds: 900, maximumAttempts: 2 },
+			targetsById: new Map([[target.id, target]]),
+		};
+		const [held, waiting] = subject.contexts;
+		subject.store.updateContext(held, { status: "online" });
+		const manager = new RuntimeManager(config, subject.store);
+		manager.stopOciContext = async (_target, { contextId }) => {
+			subject.store.updateContext(contextId, { status: "stopped" });
+		};
+		let delivered = 0;
+		const scheduler = new EventScheduler({
+			config,
+			store: subject.store,
+			runtime: {
+				acceptEvent: async (event) => {
+					await manager.evictForCapacity(target, event.contextId);
+					delivered += 1;
+				},
+			},
+		});
+		enqueue(subject.store, "event-waiting", waiting, 1);
+		const event = () => subject.store.getEvent("event-waiting");
+		const makeAvailable = () => subject.store.database.prepare(`
+			UPDATE events SET available_at = '2000-01-01T00:00:00.000Z', last_error = NULL
+		`).run();
+
+		manager.setExternalActivityProbe((contextId) => contextId === held);
+		for (let round = 0; round < 6; round++) {
+			makeAvailable();
+			scheduler.pump();
+			await waitFor(() => event().lastError === "all runtime slots are active", "the event was not requeued");
+			assert.equal(event().status, "queued");
+			assert.equal(event().attempts, 0);
+			assert.equal(subject.store.claimNextEvent({ maximumAttempts: 2 }), null, "the retry must be delayed");
+		}
+		assert.equal(delivered, 0);
+
+		manager.setExternalActivityProbe(() => false);
+		makeAvailable();
+		scheduler.pump();
+		await waitFor(() => event().status === "accepted", "the event was not delivered after a slot opened");
+		assert.equal(delivered, 1);
 	} finally {
 		subject.close();
 	}

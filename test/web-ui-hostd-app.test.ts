@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { isAppRoutine } from '../ui/src/eventLabel.ts';
 import { hostdAppConsoleUrl, isHostdAppMode } from '../ui/src/console-api.ts';
 
 test('detects only the authenticated Hostd app UI route', () => {
@@ -38,4 +39,18 @@ test('does not forward an invalid project scope from the browser URL', () => {
     hostdAppConsoleUrl('/live?after=10', 'https://tinyfat.example/api/troublemaker/ui/?project=../other'),
     '/api/troublemaker/live?after=10',
   );
+});
+
+test('keeps API calls under the box and agent that served the page', () => {
+  const page = 'https://tinyfat.example/api/u/abcde23456/scout/ui/?project=website';
+  assert.equal(isHostdAppMode('/api/u/abcde23456/scout/ui/'), true);
+  assert.equal(hostdAppConsoleUrl('/messages', page), '/api/u/abcde23456/scout/messages?project=website');
+  assert.equal(isHostdAppMode('/api/u/abcde23456/ui/'), false);
+  assert.equal(isHostdAppMode('/api/u/abcde23456/../troublemaker/ui/'), false);
+});
+
+test('tells app routines apart from other schedule names', () => {
+	assert.equal(isAppRoutine('routine-7c97d543-98da-47c3-bad1-89fc42ecd86f'), true);
+	assert.equal(isAppRoutine('daily-5am-checkin'), false);
+	assert.equal(isAppRoutine('routine-invoices'), false);
 });

@@ -616,3 +616,24 @@ test("labels Loop phone ledger events as iMessage in the bound customer channel"
 	assert.match(posted[0].content, /^\*\*iMessage received\*\*/);
 	assert.match(posted[1].content, /^\*\*iMessage sent\*\*/);
 });
+
+test("a new channel whose plain name is taken is named after its agent", () => {
+	const agentNamesByTargetId = new Map([["builder", "Scout"]]);
+	const provisioner = new ZulipProvisioner({}, {}, { agentNamesByTargetId });
+	const contextId = "builder:1234567890abcdef12345678:website";
+	const marker = createHash("sha256").update(contextId, "utf8").digest("hex").slice(0, 16);
+	const name = (streams, base = "customer · Casey", context = contextId) => (
+		provisioner.freshChannel(streams, context, base).name
+	);
+	const taken = { name: "customer · Casey", description: "Another agent" };
+	const agentTaken = { name: "customer · Casey · Scout", description: "Another project" };
+	const hashed = `customer · Casey · ${marker.slice(0, 8)}`;
+
+	assert.equal(name([]), "customer · Casey");
+	assert.equal(name([taken]), "customer · Casey · Scout");
+	assert.equal(name([taken, agentTaken]), hashed);
+	assert.equal(name([taken, { name: hashed, description: `Hostd binding: ${marker}` }]), hashed);
+	assert.match(name([taken], "customer · Casey", "other:1234567890abcdef12345678:website"), / · [a-f0-9]{8}$/);
+	const long = `customer · ${"x".repeat(45)}`;
+	assert.match(name([{ name: long }], long), / · [a-f0-9]{8}$/);
+});

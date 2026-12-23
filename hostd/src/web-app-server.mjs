@@ -11,6 +11,9 @@ import {
 	siteDeploymentBindings,
 	writeComputerControlState,
 } from "./runtime.mjs";
+import { readTranscriptSummary } from "./last-reply.mjs";
+import { HostRoutines, RoutineError } from "./routines.mjs";
+import { resolveContextRuntimeModel } from "./runtime-model.mjs";
 import { branchPreviewHostname } from "./sites.mjs";
 import { WebAppAssertionVerifier, WebAppAuthError } from "./web-app-auth.mjs";
 
@@ -196,10 +199,7 @@ function validateQuery(url, route) {
 	}
 }
 
-function resolveScope(state, claims, projectSlug) {
-	const binding = selectAccountBinding(state.config, claims);
-	const { principal, project } = selectPrincipalProject(state.config, binding, projectSlug);
-	let route;
+function resolveRoute(state, binding, principal, project) {
 	if (binding.principalPhone) {
 		const principalHash = stablePrivateKey(
 			state.routingKey,
@@ -214,28 +214,63 @@ function resolveScope(state, claims, projectSlug) {
 		const contexts = new Set(routes.map((candidate) => candidate.contextId));
 		if (routes.length === 0) throw new WebAppRequestError(409, "relationship_not_ready");
 		if (contexts.size !== 1) throw new WebAppRequestError(409, "relationship_ambiguous");
-		route = routes[0];
+		const route = routes[0];
 		if (
 			route.principalHash !== principalHash
 			|| route.targetId !== binding.agent.targetId
 			|| route.projectSlug !== "intake"
 			|| !state.store.getContext(route.contextId)
 		) throw new WebAppRequestError(409, "relationship_not_ready");
-	} else {
-		const threadId = stablePrivateKey(
-			state.routingKey,
-			"web-app-thread",
-			`${binding.agent.id}\n${claims.subject}\n${claims.email}\n${project.slug}`,
-		).slice(0, 48);
-		route = state.router.resolve({
-			source: "web-app",
-			threadId,
-			sender: principal.email,
-			project: project.slug === "intake" ? undefined : project,
-			label: principal.name,
-			targetId: binding.agent.targetId,
-		});
+		return route;
 	}
+	const threadId = stablePrivateKey(
+		state.routingKey,
+		"web-app-thread",
+		`${binding.agent.id}\n${binding.subject}\n${binding.accountEmail}\n${project.slug}`,
+	).slice(0, 48);
+	return state.router.resolve({
+		source: "web-app",
+		threadId,
+		sender: principal.email,
+		project: project.slug === "intake" ? undefined : project,
+		label: principal.name,
+		targetId: binding.agent.targetId,
+	});
+}
+
+/**
+ * Give Hostd the schedules of every configured account's agents. Call before any
+ * runtime can start, since ownership decides whether a runtime arms its own timers.
+ */
+export function adoptAccountSchedules(state) {
+	const settings = state.config.scheduledWakes;
+	if (settings.mode !== "host" || !settings.webAppAccounts) return;
+	const adopted = new Set();
+	for (const [index, binding] of state.config.webApp.accountBindings.entries()) {
+		try {
+			const configured = binding.principalPhone
+				? []
+				: selectPrincipalProject(state.config, binding).principal.projects;
+			for (const slug of configured.length > 0 ? configured.map((project) => project.slug) : ["intake"]) {
+				const { principal, project } = selectPrincipalProject(state.config, binding, slug);
+				adopted.add(resolveRoute(state, binding, principal, project).contextId);
+			}
+		} catch (error) {
+			console.error(
+				`troublemaker-hostd: schedules unavailable for webApp.accountBindings[${index}]:`,
+				error instanceof Error ? error.message : String(error),
+			);
+		}
+	}
+	for (const contextId of settings.contextIds) adopted.delete(contextId);
+	settings.accountContextIds = adopted;
+	settings.contextIds = [...settings.contextIds, ...adopted];
+}
+
+function resolveScope(state, claims, projectSlug) {
+	const binding = selectAccountBinding(state.config, claims);
+	const { principal, project } = selectPrincipalProject(state.config, binding, projectSlug);
+	const route = resolveRoute(state, binding, principal, project);
 	const target = state.config.targetsById.get(route.targetId);
 	if (!target || target.driver !== "oci") {
 		throw new WebAppRequestError(503, "workspace_unavailable");
@@ -261,8 +296,21 @@ function previewSites(state, scope) {
 	}));
 }
 
-function sessionPayload(state, claims, scope) {
+function sessionEngine(state, scope, lastUsed) {
+	const enforced = resolveContextRuntimeModel(
+		state.config,
+		state.store,
+		state.routingKey,
+		scope.target,
+		scope.route.contextId,
+	);
+	if (enforced) return { provider: enforced.provider, model: enforced.id, source: "enforced" };
+	return lastUsed ? { ...lastUsed, source: "last_used" } : null;
+}
+
+async function sessionPayload(state, claims, scope, holdsRun, routines) {
 	const storedContext = state.store.getContext(scope.route.contextId);
+	const transcript = await readTranscriptSummary(scope.target, scope.route.contextId);
 	const sites = previewSites(state, scope);
 	return {
 		user: {
@@ -281,6 +329,10 @@ function sessionPayload(state, claims, scope) {
 			slug: scope.binding.agent.slug,
 			email: scope.binding.agent.email,
 			state: storedContext?.status === "online" ? "online" : "sleeping",
+			working: holdsRun || state.store.hasActiveEvent(scope.route.contextId),
+			engine: sessionEngine(state, scope, transcript.engine),
+			lastReply: transcript.lastReply,
+			lastRunFailed: transcript.lastRunFailed,
 		},
 		project: {
 			slug: scope.project.slug,
@@ -297,6 +349,7 @@ function sessionPayload(state, claims, scope) {
 			takeover: scope.target.computer?.enabled === true && scope.binding.role !== "viewer",
 			preview: sites.length > 0,
 			paint: paintAllowed(state, scope, sites),
+			routines,
 		},
 	};
 }
@@ -743,6 +796,24 @@ export async function recordInterruptedCanvasTurn(target, contextId, siteSlug) {
 	});
 }
 
+async function handleRoutines(routines, scope, route, body) {
+	const { target, route: { contextId } } = scope;
+	if (route === "routines") return [200, { routines: await routines.list(target, contextId) }];
+	if (scope.binding.role === "viewer") throw new WebAppRequestError(403, "routines_not_allowed");
+	let input;
+	try {
+		input = JSON.parse(body.toString("utf8"));
+	} catch {
+		throw new WebAppRequestError(400, "invalid_routine");
+	}
+	if (route === "routines-create") {
+		const channelId = `web-app:${scope.project.slug}`;
+		return [201, { routine: await routines.create(target, contextId, channelId, input) }];
+	}
+	await routines.delete(target, contextId, input);
+	return [200, { ok: true }];
+}
+
 function requestedComputerControl(body) {
 	let parsed;
 	try {
@@ -762,7 +833,7 @@ function requestedComputerControl(body) {
 	return parsed.mode;
 }
 
-async function writeUpstream(response, upstream) {
+async function writeUpstream(response, upstream, signal) {
 	const contentType = upstream.headers.get("content-type") || "application/octet-stream";
 	const mediaType = contentType.split(";", 1)[0].trim().toLowerCase();
 	const isJson = mediaType === "application/json" || mediaType.endsWith("+json");
@@ -781,9 +852,20 @@ async function writeUpstream(response, upstream) {
 	});
 	if (upstream.body) {
 		for await (const chunk of upstream.body) {
-			if (!response.write(chunk)) {
-				await new Promise((resolvePromise) => response.once("drain", resolvePromise));
-			}
+			// The reader may have left while a run continues. Keep draining.
+			if (response.destroyed || response.write(chunk)) continue;
+			await new Promise((resolvePromise) => {
+				const resume = () => {
+					response.off("drain", resume);
+					response.off("close", resume);
+					signal.removeEventListener("abort", resume);
+					resolvePromise();
+				};
+				response.once("drain", resume);
+				response.once("close", resume);
+				signal.addEventListener("abort", resume);
+				if (signal.aborted) resume();
+			});
 		}
 	}
 	response.end();
@@ -800,6 +882,9 @@ const ROUTES = new Map([
 	["POST /v1/app/canvas", "canvas"],
 	["GET /v1/app/canvas/image", "canvas-image"],
 	["GET /v1/app/image", "image"],
+	["GET /v1/app/routines", "routines"],
+	["POST /v1/app/routines/create", "routines-create"],
+	["POST /v1/app/routines/delete", "routines-delete"],
 	["GET /v1/app/desktop/status", "desktop-status"],
 	["POST /v1/app/desktop/control", "desktop-control"],
 ]);
@@ -828,6 +913,52 @@ function forwardUpgradeHeaders(request, upstream, port, authorization) {
 	upstream.write("\r\n");
 }
 
+const MAXIMUM_HANDSHAKE_BYTES = 16 * 1024;
+
+/**
+ * The agent controls whatever answers inside its container, and this handshake
+ * reaches the browser on the product origin. Rebuild it so no other header, such
+ * as set-cookie, can pass. Returns undefined unless it accepts the upgrade.
+ */
+function websocketHandshake(raw) {
+	const [status, ...lines] = raw.split("\r\n");
+	if (!/^HTTP\/1\.1 101(?: |$)/.test(status)) return undefined;
+	const headers = lines.filter((line) => (
+		/^(?:upgrade|connection|sec-websocket-[a-z-]+):[\t\x20-\x7e]*$/i.test(line)
+	));
+	return `${["HTTP/1.1 101 Switching Protocols", ...headers].join("\r\n")}\r\n\r\n`;
+}
+
+function relayUpgrade(upstream, socket) {
+	let received = Buffer.alloc(0);
+	let accepted = false;
+	const reject = () => {
+		if (accepted) return;
+		writeUpgradeError(socket, 502, "Bad Gateway");
+		upstream.destroy();
+	};
+	const onData = (chunk) => {
+		received = Buffer.concat([received, chunk]);
+		const end = received.indexOf("\r\n\r\n");
+		if (end < 0 && received.length <= MAXIMUM_HANDSHAKE_BYTES) return;
+		upstream.off("data", onData);
+		const handshake = end < 0 ? undefined : websocketHandshake(received.toString("latin1", 0, end));
+		if (!handshake) {
+			reject();
+			return;
+		}
+		accepted = true;
+		socket.write(handshake);
+		socket.write(received.subarray(end + 4));
+		upstream.pipe(socket);
+	};
+	upstream.on("data", onData);
+	upstream.once("close", reject);
+	socket.pipe(upstream);
+}
+
+const MAXIMUM_HELD_RUNS = 4;
+
 export function createWebAppServer(state, {
 	fetchImpl = fetch,
 	verifier,
@@ -838,11 +969,39 @@ export function createWebAppServer(state, {
 	const assertionVerifier = verifier ?? new WebAppAssertionVerifier(state.config.webApp);
 	const desktopConnections = new Map();
 	const humanLeases = new Map();
+	const heldRuns = new Map();
+	const routines = new HostRoutines(state);
+	let closing = false;
 	const paintImages = new Map();
 	state.runtime.setExternalActivityProbe?.((contextId) => (
 		(desktopConnections.get(contextId) ?? 0) > 0
 			|| (humanLeases.get(contextId) ?? 0) > Date.now()
+			|| heldRuns.has(contextId)
 	));
+	// A message starts work that outlives the page it was sent from. Hold its
+	// stream until the run ends so the runtime is not stopped as idle mid-run.
+	const holdRun = (contextId) => {
+		const held = heldRuns.get(contextId) ?? new Set();
+		if (held.size >= MAXIMUM_HELD_RUNS) throw new WebAppRequestError(429, "too_many_runs");
+		const controller = new AbortController();
+		const deadline = setTimeout(
+			() => controller.abort(),
+			state.config.webApp.maximumRunSeconds * 1000,
+		);
+		deadline.unref();
+		held.add(controller);
+		heldRuns.set(contextId, held);
+		const release = () => {
+			clearTimeout(deadline);
+			held.delete(controller);
+			if (held.size > 0) return;
+			heldRuns.delete(contextId);
+			// The store may already be closed once the server is.
+			if (closing || !state.store.getContext(contextId)) return;
+			state.store.updateContext(contextId, {}); // Restarts the idle window.
+		};
+		return { controller, release };
+	};
 	const server = createServer(async (request, response) => {
 		const method = request.method || "GET";
 		const url = new URL(request.url || "/", `http://${request.headers.host || "localhost"}`);
@@ -858,6 +1017,7 @@ export function createWebAppServer(state, {
 			return;
 		}
 
+		let heldRun;
 		try {
 			validateQuery(url, route);
 			if (
@@ -886,7 +1046,18 @@ export function createWebAppServer(state, {
 			}
 			const scope = resolveScope(state, claims, requestedProject(url));
 			if (route === "session") {
-				json(response, 200, sessionPayload(state, claims, scope));
+				json(response, 200, await sessionPayload(
+					state,
+					claims,
+					scope,
+					heldRuns.has(scope.route.contextId),
+					routines.available(scope.route.contextId),
+				));
+				return;
+			}
+			if (route.startsWith("routines")) {
+				const [status, payload] = await handleRoutines(routines, scope, route, body);
+				json(response, status, payload);
 				return;
 			}
 			if (route === "canvas-image") {
@@ -915,6 +1086,7 @@ export function createWebAppServer(state, {
 				throw new WebAppRequestError(404, "desktop_not_available");
 			}
 
+			if (route === "messages") heldRun = holdRun(scope.route.contextId);
 			const runtime = await state.runtime.ensureOciContext(scope.target, scope.route.contextId);
 			if (route === "desktop-status") {
 				const control = await readComputerControlState(scope.target, scope.route.contextId);
@@ -976,11 +1148,11 @@ export function createWebAppServer(state, {
 			} else if (method === "POST") {
 				outboundBody = normalizedMessageBody(body, scope, route);
 			}
-			const controller = new AbortController();
+			const controller = heldRun?.controller ?? new AbortController();
 			const abortIfIncomplete = () => {
-				if (!response.writableEnded) controller.abort();
+				if (!heldRun && !response.writableEnded) controller.abort();
 			};
-			if (route !== "canvas") request.once("aborted", () => controller.abort());
+			if (route !== "canvas") request.once("aborted", abortIfIncomplete);
 			response.once("close", abortIfIncomplete);
 			try {
 				const upstream = await fetchImpl(
@@ -1028,7 +1200,7 @@ export function createWebAppServer(state, {
 					}
 					return;
 				}
-				await writeUpstream(response, upstream);
+				await writeUpstream(response, upstream, controller.signal);
 			} finally {
 				response.off("close", abortIfIncomplete);
 			}
@@ -1041,7 +1213,7 @@ export function createWebAppServer(state, {
 				json(response, 401, { error: "unauthorized" });
 				return;
 			}
-			if (error instanceof WebAppRequestError) {
+			if (error instanceof WebAppRequestError || error instanceof RoutineError) {
 				json(response, error.status, { error: error.code });
 				return;
 			}
@@ -1050,8 +1222,26 @@ export function createWebAppServer(state, {
 				error instanceof Error ? error.message : String(error),
 			);
 			json(response, 503, { error: "workspace_unavailable" });
+		} finally {
+			try {
+				heldRun?.release();
+			} catch (error) {
+				console.error(
+					"troublemaker-hostd: failed to restart the idle window:",
+					error instanceof Error ? error.message : String(error),
+				);
+			}
 		}
 	});
+	// The container finishes its run without this stream, so shutdown need not wait for it.
+	const closeServer = server.close.bind(server);
+	server.close = (callback) => {
+		closing = true;
+		for (const held of heldRuns.values()) {
+			for (const controller of held) controller.abort();
+		}
+		return closeServer(callback);
+	};
 
 	server.on("upgrade", async (request, socket, head) => {
 		try {
@@ -1096,7 +1286,7 @@ export function createWebAppServer(state, {
 					contextCapability(scope.target.inboundToken, "web-app", scope.route.contextId),
 				);
 				if (head.length > 0) upstream.write(head);
-				socket.pipe(upstream).pipe(socket);
+				relayUpgrade(upstream, socket);
 			});
 			upstream.once("error", () => {
 				release();

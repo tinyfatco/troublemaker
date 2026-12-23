@@ -4735,10 +4735,24 @@ export class HostStore {
 			this.database.prepare(`
 				UPDATE scheduled_prompts SET target_id = ?, last_indexed_at = ?,
 					status = CASE WHEN ? THEN 'armed' ELSE status END,
+					canonical_slot_at = CASE WHEN ? THEN ? ELSE canonical_slot_at END,
+					next_fire_at = CASE WHEN ? THEN ? ELSE next_fire_at END,
 					last_error = CASE WHEN ? THEN NULL ELSE last_error END,
 					updated_at = ?
 				WHERE context_id = ? AND filename = ?
-			`).run(targetId, timestamp, rearm ? 1 : 0, rearm ? 1 : 0, timestamp, contextId, filename);
+			`).run(
+				targetId,
+				timestamp,
+				rearm ? 1 : 0,
+				rearm ? 1 : 0,
+				canonicalSlotAt,
+				rearm ? 1 : 0,
+				nextFireAt,
+				rearm ? 1 : 0,
+				timestamp,
+				contextId,
+				filename,
+			);
 			return this.getScheduledPrompt(contextId, filename);
 		}
 		this.database.prepare(`
@@ -4765,11 +4779,13 @@ export class HostStore {
 		return this.getScheduledPrompt(contextId, filename);
 	}
 
-	disarmMissingScheduledPrompts(contextId, filenames) {
+	/** `listedAt` is when the files were listed. A row indexed since then is not missing. */
+	disarmMissingScheduledPrompts(contextId, filenames, listedAt = null) {
 		const seen = new Set(filenames);
 		let changes = 0;
 		for (const schedule of this.listScheduledPrompts(contextId)) {
 			if (seen.has(schedule.filename) || !["armed", "throttled", "invalid", "runtime-owned"].includes(schedule.status)) continue;
+			if (listedAt && schedule.createdAt >= listedAt) continue;
 			changes += this.database.prepare(`
 				UPDATE scheduled_prompts SET status = 'disarmed', next_fire_at = NULL,
 					last_error = 'source file is absent', updated_at = ?
@@ -4937,11 +4953,21 @@ export class HostStore {
 		`).run(outcome, now(), now(), schedule.contextId, schedule.filename, schedule.generation);
 	}
 
-	countRecentScheduledEvents(contextId, since) {
+	latestScheduledEventStatus(contextId, filename) {
+		return this.database.prepare(`
+			SELECT status FROM events
+			WHERE source = 'scheduled-prompt' AND context_id = ? AND provider_thread_id = ?
+			ORDER BY awareness_sequence DESC LIMIT 1
+		`).get(contextId, `attention:${filename}`)?.status;
+	}
+
+	/** Counts only `eventType` occurrences, or with `exclude` all the others. */
+	countRecentScheduledEvents(contextId, since, eventType, { exclude = false } = {}) {
 		return this.database.prepare(`
 			SELECT COUNT(*) AS count FROM events
 			WHERE source = 'scheduled-prompt' AND context_id = ? AND received_at >= ?
-		`).get(contextId, since).count;
+				AND (json_extract(payload_json, '$.event.sourceEventType') IS ?) = ?
+		`).get(contextId, since, eventType, exclude ? 0 : 1).count;
 	}
 
 	markEventUncertain(id, error, leaseToken) {
@@ -5537,6 +5563,25 @@ export class HostStore {
 		`).run(
 			status,
 			String(error).slice(0, 1000),
+			future(retrySeconds),
+			now(),
+			event.contextId,
+			leaseToken,
+		);
+		return this.getEvent(id);
+	}
+
+	/** Return work that never reached a runtime to the queue without using up an attempt. */
+	deferEvent(id, reason, leaseToken, retrySeconds = 15) {
+		const event = this.getEvent(id);
+		if (!event || !leaseToken || event.leaseToken !== leaseToken) return event;
+		this.database.prepare(`
+			UPDATE events SET status = 'queued', attempts = MAX(attempts - 1, 0),
+				last_error = ?, available_at = ?,
+				lease_token = NULL, lease_expires_at = NULL, updated_at = ?
+			WHERE context_id = ? AND lease_token = ? AND status = 'leased'
+		`).run(
+			String(reason).slice(0, 1000),
 			future(retrySeconds),
 			now(),
 			event.contextId,

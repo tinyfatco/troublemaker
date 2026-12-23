@@ -6,9 +6,11 @@ import { join } from "node:path";
 import {
 	currentHostDeliveryScope,
 } from "../src/adapters/host-delivery-scope.js";
+import { HeartbeatAdapter } from "../src/adapters/heartbeat.js";
 import {
 	ScheduledPromptWebhookIngress,
 } from "../src/adapters/scheduled-prompt-webhook.js";
+import { WebAdapter } from "../src/adapters/web.js";
 import type { MomEvent, MomHandler, PlatformAdapter } from "../src/adapters/types.js";
 
 async function waitFor(predicate: () => boolean | Promise<boolean>, message: string): Promise<void> {
@@ -206,6 +208,79 @@ try {
 		});
 		assert.equal(currentHostDeliveryScope(), undefined, "scheduled phone scope clears after the turn");
 	});
+
+	// The real web adapter, which lists no channels of its own.
+	const web = new WebAdapter({ workingDir: directory });
+	const webRuns: MomEvent[] = [];
+	const statuses: string[] = [];
+	const receiptServer = createServer((req, res) => {
+		let body = "";
+		req.on("data", (chunk) => { body += chunk; });
+		req.on("end", () => {
+			statuses.push(JSON.parse(body).status);
+			res.end("{}");
+		});
+	});
+	await new Promise<void>((resolve) => receiptServer.listen(0, "127.0.0.1", resolve));
+	const receiptAddress = receiptServer.address();
+	assert(receiptAddress && typeof receiptAddress === "object");
+	const hostReceipt = { url: `http://127.0.0.1:${receiptAddress.port}/`, token: "receipt", leaseToken: "lease" };
+	const webIngress = new ScheduledPromptWebhookIngress({
+		workingDir: directory,
+		inboundToken: "exact-scheduled-token",
+		hostContextId: "front-desk:example:intake",
+		adapters: [heartbeat, web],
+	});
+	let stopReason = "stop";
+	webIngress.setHandler({
+		...handler,
+		handleEvent: async (event, selected) => {
+			assert.equal(selected, web);
+			webRuns.push(event);
+			return { stopReason };
+		},
+	});
+	const routine = (idCharacter: string) => payload(idCharacter, {
+		event: {
+			type: "periodic",
+			schedule: "0 8 * * 1-5",
+			timezone: "America/Chicago",
+			text: "check for new leads",
+			channelId: "web-app:website",
+			sourceEventType: "tinyfat_routine",
+		},
+		hostReceipt,
+	});
+	try {
+		await withServer(webIngress, async (base) => {
+			const send = (body: unknown) => fetch(base, {
+				method: "POST",
+				headers: { authorization: "Bearer exact-scheduled-token", "content-type": "application/json" },
+				body: JSON.stringify(body),
+			});
+			assert.equal((await send(routine("1"))).status, 202);
+			await waitFor(() => statuses.length === 2, "web app routine was not delivered");
+			assert.equal(webRuns[0].channel, "web-app:website");
+			assert.deepEqual(statuses, ["running", "completed"]);
+
+			stopReason = "error";
+			assert.equal((await send(routine("2"))).status, 202);
+			await waitFor(() => statuses.length === 4, "failed web app routine was not reported");
+			assert.deepEqual(statuses.slice(2), ["running", "failed"], "a failed run is not recorded as completed");
+			const ledger = await readFile(join(directory, "scheduled-inbound-deliveries.jsonl"), "utf8");
+			assert.match(ledger, /scheduled:1{64}/);
+			assert.doesNotMatch(ledger, /scheduled:2{64}/);
+		});
+	} finally {
+		await new Promise((resolve) => receiptServer.close(resolve));
+	}
+
+	const heartbeatAdapter = new HeartbeatAdapter({ workingDir: directory });
+	heartbeatAdapter.setHandler({ ...handler, handleEvent: async () => ({ stopReason: "error" }) });
+	const heartbeatResult = await heartbeatAdapter.runScheduledEvent({
+		type: "mention", channel: "heartbeat", user: "EVENT", text: "check", ts: "1",
+	});
+	assert.equal(heartbeatResult?.stopReason, "error", "a failed heartbeat reaches the ingress");
 } finally {
 	await rm(directory, { recursive: true, force: true });
 }

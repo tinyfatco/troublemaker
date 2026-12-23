@@ -19,6 +19,9 @@ import {
 } from "./types.js";
 
 const MAXIMUM_WEB_INPUT_BYTES = 128 * 1024;
+/** Channels Hostd uses for customers signed in to the product app. */
+export const PRODUCT_APP_CHANNEL_PREFIX = "web-app:";
+const PRODUCT_APP_ERROR = "The agent could not finish this. Please try again.";
 
 // ============================================================================
 // WebAdapter — HTTP POST with SSE response (for web chat)
@@ -113,7 +116,8 @@ class SSEWriter {
 	private closed = false;
 	errorSent = false;
 
-	constructor(res: ServerResponse) {
+	/** With `genericErrors`, every failure is reported without its internal detail. */
+	constructor(res: ServerResponse, readonly genericErrors = false) {
 		this.res = res;
 	}
 
@@ -121,6 +125,7 @@ class SSEWriter {
 		if (this.closed) return;
 		if (event.type === "error") {
 			this.errorSent = true;
+			if (this.genericErrors) event = { type: "error", message: PRODUCT_APP_ERROR };
 		}
 		try {
 			this.res.write(`data: ${JSON.stringify(event)}\n\n`);
@@ -218,7 +223,7 @@ Keep responses concise and helpful.`;
 			});
 			res.flushHeaders?.();
 
-			const writer = new SSEWriter(res);
+			const writer = new SSEWriter(res, normalized.channelId.startsWith(PRODUCT_APP_CHANNEL_PREFIX));
 			writer.send({ type: "status", status: "accepted", message: "Message accepted" });
 
 			this.writerScope.run({ channelId: normalized.channelId, writer }, () => {
@@ -659,8 +664,9 @@ Keep responses concise and helpful.`;
 		if (result.stopReason !== "error") return;
 		// Authentication outages are monitored operationally. They must not be
 		// projected as conversation content or UI error events that can be relayed
-		// back into another resident's inbound channel.
-		if (result.failureKind === "model_credential_unavailable") return;
+		// back into another resident's inbound channel. A product app stream has one
+		// signed-in reader and carries no detail, so there silence would hide the failure.
+		if (result.failureKind === "model_credential_unavailable" && !writer.genericErrors) return;
 
 		const message = this.formatStreamError(result.errorMessage || "Run failed");
 		writer.send({ type: "error", message });

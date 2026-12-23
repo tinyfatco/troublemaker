@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -747,5 +748,53 @@ test("phone relationship batches cross one direct runtime envelope with every or
 		assert.equal(requests.length, 1, "mixed or steering batches fail before runtime delivery");
 	} finally {
 		globalThis.fetch = originalFetch;
+	}
+});
+
+test("a runtime busy with its own work is neither reaped nor evicted, for a bounded time", async () => {
+	let idle = false;
+	const runtime = createServer((request, response) => {
+		assert.equal(request.url, "/status");
+		response.end(JSON.stringify({ idle }));
+	});
+	const port = await new Promise((resolve) => runtime.listen(0, "127.0.0.1", () => resolve(runtime.address().port)));
+	const target = { id: "operator" };
+	const minutesAgo = (minutes) => new Date(Date.now() - minutes * 60_000).toISOString();
+	const contexts = [
+		{ id: "busy", targetId: target.id, status: "online", port, lastSeenAt: minutesAgo(20) },
+		{ id: "unreachable", targetId: target.id, status: "online", port: 1, lastSeenAt: minutesAgo(10) },
+	];
+	const manager = new RuntimeManager({
+		scheduler: { idleSeconds: 300, maxConcurrent: 1 },
+		targetsById: new Map([[target.id, target]]),
+	}, {
+		listContexts: () => contexts,
+		getContext: (id) => contexts.find((context) => context.id === id),
+		hasActiveEvent: () => false,
+	});
+	let stopped = [];
+	manager.stopOciContext = async (_target, { contextId }) => { stopped.push(contextId); };
+	const stops = async (action) => {
+		stopped = [];
+		await action();
+		return stopped;
+	};
+	const reap = () => manager.reapIdle();
+	try {
+		assert.deepEqual(await stops(reap), ["unreachable"]);
+		assert.deepEqual(await stops(() => manager.evictForCapacity(target, "new")), ["unreachable"]);
+		contexts.pop();
+		await assert.rejects(manager.evictForCapacity(target, "new"), /all runtime slots are active/);
+		manager.pendingMcpRefresh.add("busy");
+		assert.deepEqual(await stops(reap), []);
+		manager.pendingMcpRefresh.clear();
+
+		contexts[0].lastSeenAt = minutesAgo(90);
+		assert.deepEqual(await stops(reap), ["busy"], "an endless busy claim must not hold the slot");
+		contexts[0].lastSeenAt = minutesAgo(20);
+		idle = true;
+		assert.deepEqual(await stops(reap), ["busy"]);
+	} finally {
+		await new Promise((resolve) => runtime.close(resolve));
 	}
 });

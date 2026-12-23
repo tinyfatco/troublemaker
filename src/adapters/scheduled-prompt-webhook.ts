@@ -5,6 +5,7 @@ import { join } from "node:path";
 import * as log from "../log.js";
 import { withHostDeliveryScope } from "./host-delivery-scope.js";
 import { withHostReceipt, type HostDeliveryReceipt } from "./host-receipt.js";
+import { PRODUCT_APP_CHANNEL_PREFIX } from "./web.js";
 import type { FollowUpWakeMetadata, MomEvent, MomHandler, PlatformAdapter, RunResult } from "./types.js";
 
 const MAX_BODY_BYTES = 64 * 1024;
@@ -228,10 +229,14 @@ export class ScheduledPromptWebhookIngress {
 					runScheduledEvent?: (event: MomEvent) => Promise<RunResult | void>;
 				};
 				const run = async () => {
-					if (specialized.runScheduledEvent) await specialized.runScheduledEvent(event);
+					let result: RunResult | void;
+					if (specialized.runScheduledEvent) result = await specialized.runScheduledEvent(event);
 					else {
 						if (!this.handler) throw new Error("scheduled prompt handler is unavailable");
-						await this.handler.handleEvent(event, adapter, true);
+						result = await this.handler.handleEvent(event, adapter, true);
+					}
+					if (result?.stopReason === "error") {
+						throw new Error(result.errorMessage || "scheduled run failed");
 					}
 				};
 				if (adapter.name === "phone") {
@@ -251,6 +256,11 @@ export class ScheduledPromptWebhookIngress {
 		if (event.followUp) {
 			const followUp = this.config.adapters.find((adapter) => adapter.name === "follow-up");
 			if (followUp) return followUp;
+		}
+		// Product app channels exist only on Hostd, so the web adapter does not list them.
+		if (event.channel.startsWith(PRODUCT_APP_CHANNEL_PREFIX)) {
+			const web = this.config.adapters.find((adapter) => adapter.name === "web");
+			if (web) return web;
 		}
 		const matches = this.config.adapters.filter((adapter) => adapter.getChannel(event.channel));
 		if (matches.length === 1) return matches[0];

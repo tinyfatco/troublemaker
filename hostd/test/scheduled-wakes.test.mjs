@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { link, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -349,6 +350,129 @@ test("parsing, deterministic jitter, runtime-owned immediate files, and file cus
 		assert.equal((await manager.scan()).scanned, 0);
 		assert.equal(subject.store.getScheduledPrompt(subject.contexts[0].id, "evil.json"), undefined);
 		assert.match(subject.store.getMeta(`scheduled-wakes:scan-error:${subject.contexts[0].id}`), /ELOOP|ENOTDIR|symbolic link/i);
+	} finally {
+		await subject.close();
+	}
+});
+
+test("a schedule file that disappears and returns unchanged is armed with its next run", async () => {
+	const contextId = "front-desk:example-0:intake";
+	const subject = await fixture(1, settings({ mode: "host", contextIds: [contextId] }));
+	let nowMs = BASE_NOW;
+	const manager = new ScheduledWakeManager({ config: subject.config, store: subject.store, clock: () => nowMs });
+	const event = {
+		type: "periodic", schedule: "0 */3 * * *", timezone: "UTC", spontaneity: 0.4, text: "check", action: "noop",
+	};
+	const path = join(subject.contexts[0].workspace, "attention", "queue", "returning.json");
+	const row = () => subject.store.getScheduledPrompt(contextId, "returning.json");
+	try {
+		await subject.write(0, "returning.json", event);
+		await manager.tick();
+		const slots = new Set();
+		// Jitter lands on both sides of the slot, so cover many occurrences.
+		for (let index = 0; index < 12; index++) {
+			nowMs = Date.parse(row().nextFireAt);
+			assert.equal((await manager.tick()).materialized, 1);
+			const planned = row();
+			await rm(path);
+			await manager.tick();
+			assert.equal(row().status, "disarmed");
+			assert.equal(row().nextFireAt, null);
+			await subject.write(0, "returning.json", event);
+			assert.equal((await manager.tick()).materialized, 0);
+			assert.equal(row().status, "armed");
+			assert.equal(row().lastError, null);
+			assert.equal(row().canonicalSlotAt, planned.canonicalSlotAt);
+			assert.equal(row().nextFireAt, planned.nextFireAt);
+			slots.add(planned.canonicalSlotAt);
+		}
+		assert.equal(slots.size, 12);
+		assert.equal(events(subject.store).length, 12);
+	} finally {
+		await subject.close();
+	}
+});
+
+test("an unchanged armed file is not planned or written again", async () => {
+	const subject = await fixture(1, settings({ mode: "host", contextIds: ["front-desk:example-0:intake"] }));
+	const manager = new ScheduledWakeManager({ config: subject.config, store: subject.store, clock: () => BASE_NOW });
+	let writes = 0;
+	const upsert = subject.store.upsertScheduledPrompt.bind(subject.store);
+	subject.store.upsertScheduledPrompt = (row) => {
+		writes++;
+		return upsert(row);
+	};
+	try {
+		const event = { type: "periodic", schedule: "0 8 * * *", timezone: "UTC", text: "first" };
+		await subject.write(0, "steady.json", event);
+		assert.equal((await manager.scan()).scanned, 1);
+		assert.equal((await manager.scan()).scanned, 1);
+		assert.equal(writes, 1);
+		await subject.write(0, "steady.json", { ...event, text: "second" });
+		await manager.scan();
+		assert.equal(writes, 2);
+	} finally {
+		await subject.close();
+	}
+});
+
+test("upkeep does not wake a sleeping account agent, but its routine fires once a day", async () => {
+	const contextId = "front-desk:example-0:intake";
+	const explicitId = "front-desk:example-1:intake";
+	const subject = await fixture(2, settings({
+		mode: "host",
+		contextIds: [explicitId, contextId],
+		accountContextIds: new Set([contextId]),
+		maximumOccurrencesPerHour: 120,
+	}));
+	let nowMs = BASE_NOW;
+	const manager = new ScheduledWakeManager({ config: subject.config, store: subject.store, clock: () => nowMs });
+	const fired = (id) => events(subject.store)
+		.filter((event) => event.contextId === id)
+		.map((event) => JSON.parse(event.payloadJson).schedule.filename);
+	try {
+		for (const index of [0, 1]) {
+			await subject.write(index, "heartbeat.json", {
+				type: "periodic", schedule: "0 */3 * * *", timezone: "UTC", channelId: "heartbeat", text: "reflect",
+				spontaneity: 0.3, quietHours: { start: "23:00", end: "07:00" },
+			});
+			await subject.write(index, "compaction.json", {
+				type: "periodic", schedule: "0 8 * * *", timezone: "UTC", text: "compact", action: "compact",
+			});
+		}
+		await subject.write(0, "routine.json", {
+			type: "periodic", schedule: "0 8 * * *", timezone: "UTC", channelId: "web-app:website", text: "check leads",
+		});
+		for (; nowMs < BASE_NOW + 48 * 60 * 60_000; nowMs += 5 * 60_000) await manager.tick();
+		assert.deepEqual(fired(contextId), ["routine.json", "routine.json"]);
+		assert(fired(explicitId).includes("heartbeat.json"));
+		assert(fired(explicitId).includes("compaction.json"));
+
+		subject.store.updateContext(contextId, { status: "online" });
+		for (const end = nowMs + 24 * 60 * 60_000; nowMs < end; nowMs += 5 * 60_000) await manager.tick();
+		assert(fired(contextId).includes("heartbeat.json"), "upkeep still runs while the agent is awake");
+		assert(fired(contextId).includes("compaction.json"));
+	} finally {
+		await subject.close();
+	}
+});
+
+test("one agent's exhausted schedule or FIFO cannot stop another agent's wake", { timeout: 20_000 }, async () => {
+	const ids = ["front-desk:example-0:intake", "front-desk:example-1:intake"];
+	const subject = await fixture(2, settings({ mode: "host", contextIds: ids }));
+	let nowMs = BASE_NOW;
+	const manager = new ScheduledWakeManager({ config: subject.config, store: subject.store, clock: () => nowMs });
+	try {
+		execFileSync("mkfifo", [join(subject.contexts[0].workspace, "attention", "queue", "pipe.json")]);
+		await subject.write(0, "finite.json", {
+			type: "periodic", schedule: "0 0 8 1,2 6 * 2026", timezone: "UTC", text: "ends", action: "noop",
+		});
+		await subject.write(1, "daily.json", {
+			type: "periodic", schedule: "0 8 * * *", timezone: "UTC", text: "continues", action: "noop",
+		});
+		for (; nowMs < BASE_NOW + 72 * 60 * 60_000; nowMs += 5 * 60_000) await manager.tick();
+		assert.equal(events(subject.store).filter((event) => event.contextId === ids[1]).length, 3);
+		assert.notEqual(subject.store.getScheduledPrompt(ids[0], "finite.json").status, "armed");
 	} finally {
 		await subject.close();
 	}

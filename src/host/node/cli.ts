@@ -88,6 +88,7 @@ import {
 import { blockActiveGoal, readGoalState } from "../../goal-state.js";
 import { FirstClassVoiceContract } from "../../voice-contract.js";
 import { readProtectedTokenFile } from "../../protected-token-file.js";
+import { postRunFailure } from "../../run-failure.js";
 
 // ============================================================================
 // Channel labeling — human-readable names for messages in the awareness context
@@ -1370,9 +1371,7 @@ async function runEventInSlot(event: MomEvent, platform: PlatformAdapter, isEven
 			errMsg,
 		);
 		if (!state.interruptRequested && !isGoalContinuationEvent(turnEvent)) {
-			try {
-				await platform.postMessage(event.channel, `⚠ Run failed: ${errMsg}`);
-			} catch { /* best-effort */ }
+			await postRunFailure(platform, event.channel, errMsg);
 			return { stopReason: "error", errorMessage: errMsg };
 		}
 	} finally {

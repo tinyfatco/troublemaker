@@ -639,6 +639,16 @@ async function waitForHealth(url, timeout = 90_000) {
 	throw new Error(`runtime health check timed out: ${lastError}`);
 }
 
+/** A runtime that cannot answer is not doing work worth keeping. */
+async function runtimeReportsBusy(url) {
+	try {
+		const response = await fetch(url, { redirect: "error", signal: AbortSignal.timeout(1_000) });
+		return response.ok && (await response.json())?.idle === false;
+	} catch {
+		return false;
+	}
+}
+
 async function waitForSteeringReady(url, stillHasRunningTurn, timeout = 5_000) {
 	const started = Date.now();
 	let lastState = "runtime idle";
@@ -806,6 +816,20 @@ export function parsedCompositeOutput(stdout) {
 	return png.length <= MARKUP_COMPOSITE_MAXIMUM_BYTES ? png : undefined;
 }
 
+function statusEndpoint(port) {
+	return `http://127.0.0.1:${port}/status`;
+}
+
+const DEFAULT_MAXIMUM_RUN_SECONDS = 3600;
+
+/** Every slot holds work that must not be stopped. The caller should wait, not give up. */
+export class RuntimeCapacityError extends Error {
+	constructor() {
+		super("all runtime slots are active");
+		this.name = "RuntimeCapacityError";
+	}
+}
+
 export class RuntimeManager {
 	constructor(config, store, { mattermost, rocketChat, zulip, routingKey, sites } = {}) {
 		this.config = config;
@@ -818,11 +842,34 @@ export class RuntimeManager {
 		this.externalActivityProbe = () => false;
 		this.mcp = undefined;
 		this.contextStartupLocks = new Map();
+		this.workspaceProvisions = new Map();
 		this.pendingMcpRefresh = new Set();
 	}
 
 	setExternalActivityProbe(probe) {
 		this.externalActivityProbe = typeof probe === "function" ? probe : () => false;
+	}
+
+	hasHostActivity(contextId) {
+		return this.store.hasActiveEvent(contextId) || this.externalActivityProbe(contextId);
+	}
+
+	/**
+	 * Hostd sees no event for work started inside the runtime, such as a heartbeat,
+	 * so ask before stopping it. The runtime is untrusted: its claim only counts for
+	 * one maximum run after Hostd last saw activity, so it cannot hold a slot forever.
+	 */
+	async canStopContext(context) {
+		const maximumRunSeconds = this.config.webApp?.maximumRunSeconds ?? DEFAULT_MAXIMUM_RUN_SECONDS;
+		if (
+			Date.parse(context.lastSeenAt) > Date.now() - maximumRunSeconds * 1000
+			&& await runtimeReportsBusy(statusEndpoint(context.port))
+		) return false;
+		// Work may have arrived while the runtime was answering.
+		const current = this.store.getContext(context.id);
+		return current?.status === "online"
+			&& current.lastSeenAt === context.lastSeenAt
+			&& !this.hasHostActivity(context.id);
 	}
 
 	setMcp(mcp) {
@@ -1278,6 +1325,22 @@ export class RuntimeManager {
 		return { context, mattermost, rocketChat, zulip, contextDirectory, workspace };
 	}
 
+	/**
+	 * Provision without starting the runtime. A first routine and a first message
+	 * can arrive together, and only one of them may copy the template.
+	 */
+	async ensureContextWorkspace(target, contextId) {
+		const existing = this.workspaceProvisions.get(contextId);
+		if (existing) return await existing;
+		const provision = this.provisionOciContext(target, contextId);
+		this.workspaceProvisions.set(contextId, provision);
+		try {
+			return await provision;
+		} finally {
+			this.workspaceProvisions.delete(contextId);
+		}
+	}
+
 	async ensureOciContext(target, contextId) {
 		const existing = this.contextStartupLocks.get(contextId);
 		if (existing) return await existing;
@@ -1300,7 +1363,7 @@ export class RuntimeManager {
 			zulip,
 			contextDirectory,
 			workspace,
-		} = await this.provisionOciContext(target, contextId);
+		} = await this.ensureContextWorkspace(target, contextId);
 		if (this.sites) {
 			try {
 				await this.sites.ensureRelationshipFactory(target, contextId);
@@ -1554,7 +1617,7 @@ export class RuntimeManager {
 			phoneEndpoint: `http://127.0.0.1:${context.port}/phone-messaging/webhook`,
 			scheduledPromptEndpoint: `http://127.0.0.1:${context.port}/scheduled-prompt/inbound`,
 			relationshipOperatorEndpoint: `http://127.0.0.1:${context.port}/operator/relationship-message`,
-			statusEndpoint: `http://127.0.0.1:${context.port}/status`,
+			statusEndpoint: statusEndpoint(context.port),
 		};
 	}
 
@@ -1597,14 +1660,17 @@ export class RuntimeManager {
 		const online = this.store.listContexts()
 			.filter((context) => context.targetId === target.id && context.status === "online");
 		if (online.length < this.config.scheduler.maxConcurrent) return;
-		const candidate = online
-			.filter((context) => (
-				context.id !== requestedContextId
-				&& !this.store.hasActiveEvent(context.id)
-				&& !this.externalActivityProbe(context.id)
-			))
-			.sort((left, right) => Date.parse(left.lastSeenAt) - Date.parse(right.lastSeenAt))[0];
-		if (!candidate) throw new Error("all runtime slots are active");
+		const candidates = online
+			.filter((context) => context.id !== requestedContextId && !this.hasHostActivity(context.id))
+			.sort((left, right) => Date.parse(left.lastSeenAt) - Date.parse(right.lastSeenAt));
+		let candidate;
+		for (const context of candidates) {
+			if (await this.canStopContext(context)) {
+				candidate = context;
+				break;
+			}
+		}
+		if (!candidate) throw new RuntimeCapacityError();
 		console.log(`troublemaker-hostd: evicting idle runtime ${candidate.id} for ${requestedContextId}`);
 		await this.stopOciContext(target, { ...candidate, contextId: candidate.id });
 	}
@@ -1695,14 +1761,10 @@ export class RuntimeManager {
 	async reapIdle() {
 		const cutoff = Date.now() - this.config.scheduler.idleSeconds * 1000;
 		for (const context of this.store.listContexts()) {
-			if (
-				context.status !== "online"
-				|| this.store.hasActiveEvent(context.id)
-				|| this.externalActivityProbe(context.id)
-			) continue;
+			if (context.status !== "online" || this.hasHostActivity(context.id)) continue;
 			if (this.pendingMcpRefresh.has(context.id)) {
 				const target = this.config.targetsById.get(context.targetId);
-				if (!target) continue;
+				if (!target || !await this.canStopContext(context)) continue;
 				await this.stopOciContext(target, { ...context, contextId: context.id });
 				this.pendingMcpRefresh.delete(context.id);
 				console.log(`troublemaker-hostd: stopped runtime ${context.id} for MCP capability refresh`);
@@ -1710,7 +1772,7 @@ export class RuntimeManager {
 			}
 			if (Date.parse(context.lastSeenAt) > cutoff) continue;
 			const target = this.config.targetsById.get(context.targetId);
-			if (!target) continue;
+			if (!target || !await this.canStopContext(context)) continue;
 			await this.stopOciContext(target, { ...context, contextId: context.id });
 			console.log(`troublemaker-hostd: stopped idle runtime ${context.id}`);
 		}

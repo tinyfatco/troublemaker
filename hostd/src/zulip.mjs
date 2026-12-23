@@ -1,5 +1,7 @@
 import { createHash } from "node:crypto";
 
+const MAXIMUM_CHANNEL_NAME = 60; // Zulip rejects longer names.
+
 function cleanInline(value) {
 	return typeof value === "string"
 		? value.replaceAll(/[\u0000-\u001f\u007f]/g, " ").replaceAll("@", "＠").trim().slice(0, 500)
@@ -106,11 +108,13 @@ export class ZulipProvisioner {
 		knownEmailsByPrincipalHash = new Map(),
 		knownLabelsByPrincipalHash = new Map(),
 		userPrincipalRefs = [],
+		agentNamesByTargetId = new Map(),
 	} = {}) {
 		this.config = config;
 		this.store = store;
 		this.knownEmailsByPrincipalHash = knownEmailsByPrincipalHash;
 		this.knownLabelsByPrincipalHash = knownLabelsByPrincipalHash;
+		this.agentNamesByTargetId = agentNamesByTargetId;
 		this.ownerPrincipalRefs = new Set(config.ownerPrincipalRefs ?? []);
 		this.userPrincipalRefs = new Set([
 			...(config.userPrincipalRefs ?? []),
@@ -308,16 +312,21 @@ export class ZulipProvisioner {
 
 	freshChannel(streams, contextId, baseName, unavailableNames = new Set()) {
 		const marker = bindingMarker(contextId);
+		const agentName = cleanInline(this.agentNamesByTargetId.get(contextId.split(":", 1)[0]));
+		const agentChannel = `${baseName} · ${agentName}`;
 		const candidates = [
 			baseName,
+			...(agentName && Array.from(agentChannel).length <= MAXIMUM_CHANNEL_NAME ? [agentChannel] : []),
 			`${baseName} · ${marker.slice(0, 8)}`,
 			`${baseName} · ${marker}`,
 		];
+		// A channel this context already owns keeps its name, whichever form it has.
+		const owned = streams.find((candidate) => (
+			candidates.includes(candidate.name) && ownedByContext(candidate, contextId)
+		));
+		if (owned) return { name: owned.name, stream: owned };
 		for (const name of candidates) {
 			const existing = streams.find((candidate) => candidate.name === name);
-			if (existing && ownedByContext(existing, contextId)) {
-				return { name, stream: existing };
-			}
 			if (!existing && !unavailableNames.has(name)) return { name, stream: existing };
 		}
 		throw new Error(`Zulip channel namespace is exhausted for ${baseName}`);

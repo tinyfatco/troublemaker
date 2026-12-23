@@ -6,9 +6,11 @@ import { Cron } from "croner";
 import { contextWorkspacePath } from "./runtime.mjs";
 
 const RFC3339_WITH_OFFSET = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/i;
-const SAFE_FILENAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,126}\.json$/;
-const TIME_OF_DAY = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
+export const SAFE_FILENAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,126}\.json$/;
+export const TIME_OF_DAY = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
 const MAX_JITTER_FRACTION = 0.45;
+export const MAXIMUM_ROUTINES = 20;
+export const ROUTINE_EVENT_TYPE = "tinyfat_routine";
 
 function iso(timestampMs) {
 	return new Date(timestampMs).toISOString();
@@ -32,7 +34,15 @@ async function openDirectory(path) {
 	return handle;
 }
 
-async function openAttentionCustody(target, contextId) {
+async function makeDirectory(path) {
+	try {
+		await mkdir(path, { mode: 0o700 });
+	} catch (error) {
+		if (error?.code !== "EEXIST") throw error;
+	}
+}
+
+async function openAttentionCustody(target, contextId, { create = false } = {}) {
 	const handles = [];
 	try {
 		const root = await openDirectory(resolve(target.contextsDirectory));
@@ -40,6 +50,7 @@ async function openAttentionCustody(target, contextId) {
 		const contextName = basename(dirname(contextWorkspacePath(target, contextId)));
 		if (!/^[A-Za-z0-9_.-]+$/.test(contextName)) throw new Error("context directory name is invalid");
 		for (const component of [contextName, "workspace", "attention"]) {
+			if (create && component === "attention") await makeDirectory(descriptorPath(handles.at(-1), component));
 			const child = await openDirectory(descriptorPath(handles.at(-1), component));
 			handles.push(child);
 		}
@@ -56,16 +67,10 @@ async function openAttentionCustody(target, contextId) {
 	}
 }
 
-async function openScheduleDirectory(target, contextId, name, { create = false } = {}) {
-	const custody = await openAttentionCustody(target, contextId);
+export async function openScheduleDirectory(target, contextId, name, { create = false } = {}) {
+	const custody = await openAttentionCustody(target, contextId, { create });
 	try {
-		if (create) {
-			try {
-				await mkdir(descriptorPath(custody.attention, name), { mode: 0o700 });
-			} catch (error) {
-				if (error?.code !== "EEXIST") throw error;
-			}
-		}
+		if (create) await makeDirectory(descriptorPath(custody.attention, name));
 		const directory = await openDirectory(descriptorPath(custody.attention, name));
 		custody.handles.push(directory);
 		return {
@@ -310,7 +315,8 @@ export function parseHostScheduledEvent(content, {
 }
 
 export async function readBoundedScheduleFile(path, maximumFileBytes) {
-	const file = await open(path, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW);
+	// The agent can put a FIFO here. Without O_NONBLOCK, opening it would never return.
+	const file = await open(path, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK);
 	try {
 		const information = await file.stat();
 		if (!information.isFile()) throw new Error("schedule source must be a regular file");
@@ -386,6 +392,7 @@ export class ScheduledWakeManager {
 			const queue = queueCustody.path;
 			try {
 			let names;
+			const listedAt = new Date().toISOString(); // The store's clock, not the schedule clock.
 			try {
 				names = (await readdir(queue)).filter((name) => extname(name) === ".json").sort();
 			} catch (error) {
@@ -409,6 +416,15 @@ export class ScheduledWakeManager {
 					const content = await readBoundedScheduleFile(path, this.config.scheduledWakes.maximumFileBytes);
 					const sourceSha256 = createHash("sha256").update(content).digest("hex");
 					const existing = this.store.getScheduledPrompt(context.id, name);
+					if (
+						existing?.sourceSha256 === sourceSha256
+						&& existing.targetId === context.targetId
+						&& existing.status === "armed"
+						&& existing.nextFireAt
+					) {
+						scanned++;
+						continue;
+					}
 					const envelope = JSON.parse(content);
 					if (envelope?.type === "immediate") {
 						this.store.upsertScheduledPrompt({
@@ -430,13 +446,27 @@ export class ScheduledWakeManager {
 						: existing.sourceSha256 === sourceSha256
 							? existing.generation
 							: existing.generation + 1;
+					const deterministicKey = `${context.id}:${name}:${generation}`;
 					const parsed = parseHostScheduledEvent(content, {
 						nowMs: this.clock(),
 						maximumPromptBytes: this.config.scheduledWakes.maximumPromptBytes,
 						minimumPeriodicSeconds: this.config.scheduledWakes.minimumPeriodicSeconds,
 						maximumHorizonDays: this.config.scheduledWakes.maximumHorizonDays,
-						deterministicKey: `${context.id}:${name}:${generation}`,
+						deterministicKey,
 					});
+					if (
+						parsed.kind === "periodic"
+						&& existing?.sourceSha256 === sourceSha256
+						&& existing.canonicalSlotAt > parsed.canonicalSlotAt
+					) {
+						// Jitter can fire a slot early. A returning file must not plan that slot again.
+						const plan = planPeriodicOccurrence(parsed.event, {
+							afterSlotMs: Date.parse(existing.canonicalSlotAt) - 1,
+							deterministicKey,
+						});
+						parsed.canonicalSlotAt = iso(plan.slotMs);
+						parsed.nextFireAt = iso(plan.fireMs);
+					}
 					this.store.upsertScheduledPrompt({
 						contextId: context.id,
 						targetId: context.targetId,
@@ -467,7 +497,7 @@ export class ScheduledWakeManager {
 			}
 			// If a scan budget is hit, leave the unscanned indexed rows unchanged.
 			if (names.length <= this.config.scheduledWakes.maximumScanFilesPerTick) {
-				this.store.disarmMissingScheduledPrompts(context.id, seen);
+				this.store.disarmMissingScheduledPrompts(context.id, seen, listedAt);
 			}
 			this.store.setMeta(`scheduled-wakes:last-scan:${context.id}`, iso(this.clock()));
 			this.store.setMeta(`scheduled-wakes:scan-error:${context.id}`, "");
@@ -490,6 +520,11 @@ export class ScheduledWakeManager {
 		let materialized = 0;
 		for (const schedule of due) {
 			if (!ownedContexts.has(schedule.contextId)) continue;
+			if (this.isSleepingUpkeep(schedule)) {
+				const outcome = this.advance(schedule, this.clock());
+				if (outcome) this.store.advanceScheduledPrompt(schedule, outcome.next);
+				continue;
+			}
 			if (materialized >= settings.maximumDuePerTick || usedContexts.has(schedule.contextId)) continue;
 			usedContexts.add(schedule.contextId);
 			if (!(await this.sourceIsCurrent(schedule))) continue;
@@ -501,7 +536,10 @@ export class ScheduledWakeManager {
 					await this.archive(schedule, "expired");
 					continue;
 				}
-				if (this.throttled(schedule, nowMs)) continue;
+				if (this.throttled(schedule, nowMs)) {
+					usedContexts.delete(schedule.contextId);
+					continue;
+				}
 				const event = this.store.materializeScheduledPrompt({
 					schedule,
 					occurrenceId: occurrenceId(schedule, schedule.canonicalSlotAt),
@@ -518,7 +556,8 @@ export class ScheduledWakeManager {
 				continue;
 			}
 			if (schedule.kind !== "periodic") continue;
-			const outcome = this.advancePeriodic(schedule, nowMs);
+			const outcome = this.advance(schedule, nowMs);
+			if (!outcome) continue;
 			if (!outcome.latestDue) {
 				this.store.advanceScheduledPrompt(schedule, outcome.next);
 				continue;
@@ -528,7 +567,11 @@ export class ScheduledWakeManager {
 				this.store.advanceScheduledPrompt(schedule, outcome.next, "missed periodic slot exceeded grace window");
 				continue;
 			}
-			if (this.throttled(schedule, nowMs)) continue;
+			if (this.throttled(schedule, nowMs)) {
+				// A schedule that must wait does not take the turn of one that may run.
+				usedContexts.delete(schedule.contextId);
+				continue;
+			}
 			const event = this.store.materializeScheduledPrompt({
 				schedule,
 				occurrenceId: occurrenceId(schedule, iso(outcome.latestDue.slotMs)),
@@ -541,6 +584,22 @@ export class ScheduledWakeManager {
 			if (event) materialized++;
 		}
 		return materialized;
+	}
+
+	/**
+	 * Heartbeat and compaction ran only while the agent was awake before Hostd
+	 * took over its schedules. Contexts opted in through their account keep that,
+	 * so upkeep alone never starts a sleeping agent.
+	 */
+	isSleepingUpkeep(schedule) {
+		if (
+			schedule.kind !== "periodic"
+			|| !this.config.scheduledWakes.accountContextIds?.has(schedule.contextId)
+			|| this.store.getContext(schedule.contextId)?.status === "online"
+		) return false;
+		const event = JSON.parse(schedule.payloadJson);
+		return event.action === "compact"
+			|| (schedule.filename === "heartbeat.json" && event.channelId === "heartbeat");
 	}
 
 	async sourceIsCurrent(schedule) {
@@ -586,6 +645,16 @@ export class ScheduledWakeManager {
 		}
 	}
 
+	/** A schedule that runs out must stop alone, not end the tick for every agent. */
+	advance(schedule, nowMs) {
+		try {
+			return this.advancePeriodic(schedule, nowMs);
+		} catch (error) {
+			this.store.disarmScheduledPrompt(schedule, error instanceof Error ? error.message : String(error));
+			return null;
+		}
+	}
+
 	advancePeriodic(schedule, nowMs) {
 		const event = JSON.parse(schedule.payloadJson);
 		let current = {
@@ -611,9 +680,20 @@ export class ScheduledWakeManager {
 		return { latestDue: null, next };
 	}
 
+	/**
+	 * Every routine an agent may hold can share one time of day, so they have their own
+	 * allowance. The agent can write this event type too, so it is still a limit.
+	 */
 	throttled(schedule, nowMs) {
 		const since = iso(nowMs - 60 * 60 * 1000);
-		if (this.store.countRecentScheduledEvents(schedule.contextId, since) < this.config.scheduledWakes.maximumOccurrencesPerHour) {
+		const routine = JSON.parse(schedule.payloadJson).sourceEventType === ROUTINE_EVENT_TYPE;
+		const recent = this.store.countRecentScheduledEvents(
+			schedule.contextId,
+			since,
+			ROUTINE_EVENT_TYPE,
+			{ exclude: !routine },
+		);
+		if (recent < (routine ? MAXIMUM_ROUTINES : this.config.scheduledWakes.maximumOccurrencesPerHour)) {
 			return false;
 		}
 		this.store.noteScheduledPromptError(schedule, "hourly scheduled occurrence limit reached");
@@ -655,7 +735,10 @@ export class ScheduledWakeManager {
 			data._outcome = outcome;
 			let destination = join(history, schedule.filename);
 			try {
-				const existing = await open(destination, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW);
+				const existing = await open(
+					destination,
+					fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK,
+				);
 				await existing.close();
 				const extension = extname(schedule.filename);
 				destination = join(

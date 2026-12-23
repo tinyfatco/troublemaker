@@ -7,7 +7,7 @@ import { dirname, join } from "node:path";
 import test from "node:test";
 import { gunzipSync } from "node:zlib";
 import { ContextRouter } from "../src/router.mjs";
-import { resolveSiteFactory } from "../src/site-deployment-binding.mjs";
+import { resolveSiteFactory, resolveSiteRelationshipScope } from "../src/site-deployment-binding.mjs";
 import { siteActorRefForContext } from "../src/site-actor.mjs";
 import { siteDeploymentBinding, siteDeploymentBindings } from "../src/runtime.mjs";
 import { createHostServer } from "../src/server.mjs";
@@ -1210,6 +1210,7 @@ test("only an exact bound principal/project receives the site deploy capability"
 		routing: {
 			knownPrincipals: [{
 				email: "owner@example.com",
+				targetId: "front-desk",
 				projects: [{ slug: "website", siteDeployment: binding }],
 			}],
 		},
@@ -1410,4 +1411,50 @@ test("context rehome preserves the actor identity of every existing site binding
 		store.close();
 		await rm(directory, { recursive: true, force: true });
 	}
+});
+
+test("in a crew only the principal's own target holds site authority", () => {
+	const email = "casey@example.com";
+	const siteDeployment = { siteId: "11111111-1111-4111-8111-111111111111", siteSlug: "example-business" };
+	const siteFactory = { customerId: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb" };
+	const bind = (targetId) => ({ principalEmail: email, agent: { targetId } });
+	const config = {
+		sites: { relationshipFactory: { maximumSites: 1 } },
+		webApp: { accountBindings: [bind("front-desk"), bind("builder")] },
+		routing: {
+			knownPrincipals: [{ email, targetId: "front-desk", projects: [
+				{ slug: "website", siteDeployments: [siteDeployment], siteFactory },
+				{ slug: "blog", siteDeployments: [] },
+			] }],
+		},
+	};
+	let projectSlug = "website";
+	let sources = ["web-app"];
+	const store = {
+		getContextScope: () => ({ principalHash: "example", emailAddress: email, projectSlug }),
+		listRoutesForContext: () => sources.map((source) => ({ source })),
+		getSiteRelationshipFactory: (contextId) => ({
+			principalHash: "example", targetId: contextId, status: "active", userId: "example-user",
+		}),
+	};
+	const authority = (id) => [
+		siteDeploymentBinding(config, store, { id }, id)?.siteSlug ?? null,
+		Boolean(resolveSiteFactory(config, store, { id }, id)),
+		Boolean(resolveSiteRelationshipScope(config, store, { id }, id)),
+	];
+	assert.deepEqual(authority("front-desk"), ["example-business", true, false]);
+	assert.deepEqual(authority("builder"), [null, false, false]);
+	projectSlug = "blog";
+	assert.deepEqual(authority("front-desk"), [null, true, true]);
+	assert.deepEqual(authority("builder"), [null, false, false]);
+
+	// The removed agent's context stays, and must not become an owner.
+	config.webApp.accountBindings.pop();
+	for (projectSlug of ["blog", "website"]) assert.deepEqual(authority("builder"), [null, false, false]);
+
+	// A context customers reach by email on another target keeps what it had, crew or not.
+	sources = ["gmail", "web-app"];
+	assert.deepEqual(authority("builder"), ["example-business", true, false]);
+	config.webApp.accountBindings.push(bind("scheduling"));
+	assert.deepEqual(authority("builder"), ["example-business", true, false]);
 });

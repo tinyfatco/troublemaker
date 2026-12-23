@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
+import { connect } from "node:net";
 import { deflateSync } from "node:zlib";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -114,6 +115,8 @@ function state(runtimePort, accountBindings = [{
 	onExternalActivityProbe,
 	websitePaintEnabled = false,
 	siteDeployments = [SITE],
+	maximumRunSeconds = 3600,
+	onTouch,
 } = {}) {
 	const project = {
 		slug: "website",
@@ -130,6 +133,7 @@ function state(runtimePort, accountBindings = [{
 				audience: "example-hostd-web",
 				assertionTtlSeconds: 60,
 				maximumRequestBytes: 128 * 1024,
+				maximumRunSeconds,
 				defaultProject: "website",
 				websitePaintEnabled,
 				accountBindings,
@@ -160,6 +164,12 @@ function state(runtimePort, accountBindings = [{
 		store: {
 			getContext() {
 				return { status: "online" };
+			},
+			updateContext(contextId, updates) {
+				onTouch?.(contextId, updates);
+			},
+			hasActiveEvent() {
+				return false;
 			},
 			getContextScope() {
 				return {
@@ -274,6 +284,10 @@ test("maps an authenticated product user to one redacted Hostd workspace", async
 			slug: "scout",
 			email: "scout@example.com",
 			state: "online",
+			working: false,
+			engine: null,
+			lastReply: null,
+			lastRunFailed: false,
 		});
 		assert.equal(session.user.role, "owner");
 		assert.equal(session.project.slug, "website");
@@ -1123,6 +1137,213 @@ test("chat images: the agent's workspace images reach the chat only as JSON data
 		assert.equal((await get("project=website&path=a.png&path=b.png")).status, 400);
 		assert.equal(seen.length, 1, "rejected paths never reach the runtime");
 	} finally {
+		await close(appServer);
+		await close(runtimeServer);
+	}
+});
+
+test("work handed over from the app keeps its runtime after the page closes", async () => {
+	let runtimeResponse;
+	let upstreamClosed = false;
+	const runtimeServer = createServer((request, response) => {
+		request.resume();
+		response.on("close", () => { upstreamClosed = !response.writableFinished; });
+		response.writeHead(200, { "content-type": "text/event-stream" });
+		response.write('data: {"type":"status","status":"accepted"}\n\n');
+		runtimeResponse = response;
+	});
+	const runtimePort = await listen(runtimeServer);
+	let isBusy;
+	const touched = [];
+	const appServer = createWebAppServer(state(runtimePort, undefined, {
+		onTouch: (contextId) => touched.push(contextId),
+		onExternalActivityProbe(probe) { isBusy = probe; },
+	}));
+	const appPort = await listen(appServer);
+	const settle = async (expected) => {
+		for (let attempt = 0; attempt < 100 && isBusy(CONTEXT_ID) !== expected; attempt += 1) {
+			await new Promise((resolve) => setTimeout(resolve, 10));
+		}
+		assert.equal(isBusy(CONTEXT_ID), expected);
+	};
+	try {
+		assert.equal(isBusy(CONTEXT_ID), false);
+		const path = "/v1/app/messages?project=website";
+		const body = Buffer.from(JSON.stringify({ message: "Take your time" }));
+		const page = new AbortController();
+		const response = await fetch(`http://127.0.0.1:${appPort}${path}`, {
+			method: "POST",
+			headers: { ...signedHeaders("POST", path, body), "content-type": "application/json" },
+			body,
+			signal: page.signal,
+		});
+		assert.equal(response.status, 200);
+		page.abort();
+		await new Promise((resolve) => setTimeout(resolve, 50));
+		runtimeResponse.write(`data: ${"x".repeat(256 * 1024)}\n\n`);
+		await new Promise((resolve) => setTimeout(resolve, 50));
+		assert.equal(upstreamClosed, false);
+		assert.equal(isBusy(CONTEXT_ID), true);
+
+		assert.deepEqual(touched, []);
+		runtimeResponse.end("data: [DONE]\n\n");
+		await settle(false);
+		assert.deepEqual(touched, [CONTEXT_ID]);
+	} finally {
+		await close(appServer);
+		await close(runtimeServer);
+	}
+});
+
+function heldStreamRuntime() {
+	const open = new Set();
+	const server = createServer((request, response) => {
+		request.resume();
+		open.add(response);
+		response.on("close", () => open.delete(response));
+		response.writeHead(200, { "content-type": "text/event-stream" });
+		response.write('data: {"type":"status","status":"accepted"}\n\n');
+	});
+	return { server, open };
+}
+
+function sendMessage(appPort, signal) {
+	const path = "/v1/app/messages?project=website";
+	const body = Buffer.from(JSON.stringify({ message: "Take your time" }));
+	return fetch(`http://127.0.0.1:${appPort}${path}`, {
+		method: "POST",
+		headers: { ...signedHeaders("POST", path, body), "content-type": "application/json" },
+		body,
+		signal,
+	});
+}
+
+async function until(condition) {
+	for (let attempt = 0; attempt < 200 && !condition(); attempt += 1) {
+		await new Promise((resolve) => setTimeout(resolve, 10));
+	}
+	assert.equal(condition(), true);
+}
+
+test("caps held runs per context, reports them as working and never blocks shutdown", async () => {
+	const { server: runtimeServer, open } = heldStreamRuntime();
+	const runtimePort = await listen(runtimeServer);
+	const touched = [];
+	const appServer = createWebAppServer(state(runtimePort, undefined, { onTouch: (id) => touched.push(id) }));
+	const appPort = await listen(appServer);
+	const page = new AbortController();
+	try {
+		for (let index = 0; index < 4; index += 1) {
+			assert.equal((await sendMessage(appPort, page.signal)).status, 200);
+		}
+		const refused = await sendMessage(appPort);
+		assert.equal(refused.status, 429);
+		assert.deepEqual(await refused.json(), { error: "too_many_runs" });
+		assert.equal(open.size, 4);
+
+		const path = "/v1/app/session?project=website";
+		const session = await fetch(`http://127.0.0.1:${appPort}${path}`, { headers: signedHeaders("GET", path) });
+		assert.equal((await session.json()).agent.working, true);
+
+		await close(appServer);
+		await until(() => open.size === 0);
+		assert.deepEqual(touched, []);
+	} finally {
+		page.abort();
+		appServer.closeAllConnections();
+		runtimeServer.closeAllConnections();
+		await close(runtimeServer);
+	}
+});
+
+test("a run that never ends is released at its deadline even if nobody reads it", async () => {
+	const { server: runtimeServer, open } = heldStreamRuntime();
+	const runtimePort = await listen(runtimeServer);
+	let isBusy;
+	const appServer = createWebAppServer(state(runtimePort, undefined, {
+		maximumRunSeconds: 0.3,
+		onExternalActivityProbe(probe) { isBusy = probe; },
+	}));
+	const appPort = await listen(appServer);
+	try {
+		assert.equal((await sendMessage(appPort)).status, 200);
+		for (const response of open) response.write(`data: ${"x".repeat(16 * 1024 * 1024)}\n\n`);
+		assert.equal(isBusy(CONTEXT_ID), true);
+		await until(() => !isBusy(CONTEXT_ID));
+		await until(() => open.size === 0);
+	} finally {
+		appServer.closeAllConnections();
+		runtimeServer.closeAllConnections();
+		await close(appServer);
+		await close(runtimeServer);
+	}
+});
+
+test("the session names the enforced engine and an active event as work", async () => {
+	const subject = state(65534);
+	subject.config.openAi = {
+		scope: { mode: "all" },
+		contextModels: {},
+		defaultModel: "gpt-5.6-luna",
+		maximumOutputTokens: 1024,
+	};
+	subject.store.hasActiveEvent = () => true;
+	subject.runtime.ensureOciContext = async () => assert.fail("the session must not wake the agent");
+	const appServer = createWebAppServer(subject);
+	const appPort = await listen(appServer);
+	try {
+		const path = "/v1/app/session?project=website";
+		const response = await fetch(`http://127.0.0.1:${appPort}${path}`, { headers: signedHeaders("GET", path) });
+		const { agent } = await response.json();
+		assert.deepEqual(agent.engine, { provider: "openai", model: "gpt-5.6-luna", source: "enforced" });
+		assert.equal(agent.working, true);
+	} finally {
+		await close(appServer);
+	}
+});
+
+test("the desktop handshake carries only WebSocket headers from the container", async () => {
+	let handshake;
+	const runtimeServer = createServer();
+	runtimeServer.on("upgrade", (_request, socket) => {
+		socket.on("error", () => {});
+		socket.on("end", () => socket.destroy());
+		socket.write(handshake.slice(0, 20));
+		setTimeout(() => socket.write(handshake.slice(20)), 10);
+	});
+	const runtimePort = await listen(runtimeServer);
+	const target = { ...TARGET, computer: { enabled: true, display: ":1", websocketPort: 6901 } };
+	const appServer = createWebAppServer(state(runtimePort, undefined, { target }));
+	const appPort = await listen(appServer);
+	const path = "/v1/app/desktop/socket?project=website";
+	const exchange = () => new Promise((resolve, reject) => {
+		const socket = connect(appPort, "127.0.0.1", () => {
+			const headers = { ...signedHeaders("GET", path), host: "localhost", connection: "Upgrade", upgrade: "websocket" };
+			socket.write(`GET ${path} HTTP/1.1\r\n${Object.entries(headers).map(([name, value]) => `${name}: ${value}\r\n`).join("")}\r\n`);
+		});
+		let received = "";
+		socket.on("data", (chunk) => {
+			received += chunk.toString("latin1");
+			if (received.startsWith("HTTP/1.1 101") && !received.endsWith("frame")) return;
+			socket.destroy();
+			resolve(received);
+		});
+		socket.on("error", reject);
+	});
+	try {
+		handshake = "HTTP/1.1 101 Hello\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+			+ "Sec-WebSocket-Accept: example\r\nSet-Cookie: session=forged\r\nX-Other: 1\r\n"
+			+ "Sec-WebSocket-Protocol: binary\nSet-Cookie: session=smuggled\r\n\r\nframe";
+		assert.equal(
+			await exchange(),
+			"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+				+ "Sec-WebSocket-Accept: example\r\n\r\nframe",
+		);
+		handshake = "HTTP/1.1 200 OK\r\nSet-Cookie: session=forged\r\n\r\nframe";
+		assert.match(await exchange(), /^HTTP\/1\.1 502 Bad Gateway\r\n(?!.*forged)/s);
+	} finally {
+		appServer.closeAllConnections();
+		runtimeServer.closeAllConnections();
 		await close(appServer);
 		await close(runtimeServer);
 	}

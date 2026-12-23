@@ -11,7 +11,7 @@ import { dirname, join } from "path";
 import { randomUUID } from "crypto";
 import type { PlatformAdapter, SlashCommandResult } from "./adapters/types.js";
 import type { AgentRunner } from "./agent.js";
-import { findModel, getCurrentModelSelection, listModels, resolveModel } from "./model-config.js";
+import { findModel, getCurrentModelSelection, getEnvironmentModelOverride, listModels, resolveModel } from "./model-config.js";
 import {
 	DEFAULT_REALTIME_VOICE,
 	formatRealtimeVoiceList,
@@ -312,6 +312,14 @@ async function handleModelCommand(
 	}
 
 	// /model <query> — switch model
+	if (getEnvironmentModelOverride()) {
+		const current = getCurrentModelSelection(workingDir);
+		await platform.postMessage(
+			channelId,
+			`Model is locked by the service environment at ${current.provider}/${current.id}. Nothing was changed.`,
+		);
+		return;
+	}
 	const query = args.join(" ");
 	const match = findModel(query, workingDir);
 

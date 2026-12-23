@@ -29,7 +29,7 @@ import { createHostServer } from "./server.mjs";
 import { HostSites } from "./sites.mjs";
 import { HostStore } from "./store.mjs";
 import { WebChatGateway } from "./web-chat.mjs";
-import { createWebAppServer } from "./web-app-server.mjs";
+import { adoptAccountSchedules, createWebAppServer } from "./web-app-server.mjs";
 import { HostWorkersAi } from "./workers-ai.mjs";
 
 function usage() {
@@ -95,6 +95,9 @@ async function components(configPath) {
 			knownEmailsByPrincipalHash,
 			knownLabelsByPrincipalHash,
 			userPrincipalRefs,
+			agentNamesByTargetId: new Map(
+				config.targets.filter((target) => target.agent).map((target) => [target.id, target.agent.name]),
+			),
 		})
 		: undefined;
 	const channelControl = zulip ?? rocketChat ?? mattermost;
@@ -233,6 +236,7 @@ async function components(configPath) {
 
 async function serve(configPath) {
 	const state = await components(configPath);
+	adoptAccountSchedules(state);
 	const server = createHostServer(state);
 	const webAppServer = state.config.webApp ? createWebAppServer(state) : undefined;
 	const mcpEdgeServer = state.config.mcp ? createMcpEdgeServer(state) : undefined;

@@ -71,7 +71,8 @@
   },
   "scheduledWakes": {
     "mode": "off",
-    "contextIds": []
+    "contextIds": [],
+    "webAppAccounts": false
   },
   "openAi": {
     "apiKeyEnv": "OPENAI_ORGANIZATION_API_KEY",

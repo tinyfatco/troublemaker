@@ -63,7 +63,8 @@ function scheduledWakesConfig(raw) {
 		throw new Error("scheduledWakes.contextIds cannot repeat a context");
 	}
 	if (contextIds.length > 64) throw new Error("scheduledWakes.contextIds cannot exceed 64 contexts");
-	if (mode === "host" && contextIds.length === 0) {
+	const webAppAccounts = boolean(scheduled.webAppAccounts, false, "scheduledWakes.webAppAccounts");
+	if (mode === "host" && contextIds.length === 0 && !webAppAccounts) {
 		throw new Error("scheduledWakes.host mode requires at least one exact contextId");
 	}
 	const maximumSchedulesPerContext = integer(
@@ -97,6 +98,7 @@ function scheduledWakesConfig(raw) {
 	return {
 		mode,
 		contextIds,
+		webAppAccounts,
 		maximumContextsPerTick: integer(
 			scheduled.maximumContextsPerTick,
 			64,
@@ -1235,12 +1237,25 @@ function webAppConfig(raw, environment) {
 			},
 		};
 	});
-	if (new Set(accountBindings.map((binding) => binding.accountEmail)).size !== accountBindings.length) {
-		throw new Error("webApp.accountBindings cannot repeat an account email");
-	}
-	const configuredSubjects = accountBindings.map((binding) => binding.subject);
-	if (new Set(configuredSubjects).size !== configuredSubjects.length) {
-		throw new Error("webApp.accountBindings cannot repeat an account subject");
+	// One account may hold a crew of agents, but an email and a subject must
+	// always name the same account and each agent may appear in it only once.
+	const subjectByEmail = new Map();
+	const emailBySubject = new Map();
+	const accountAgents = new Set();
+	for (const { accountEmail, subject, agent } of accountBindings) {
+		if ((subjectByEmail.get(accountEmail) ?? subject) !== subject) {
+			throw new Error("webApp.accountBindings cannot bind an account email to two subjects");
+		}
+		if ((emailBySubject.get(subject) ?? accountEmail) !== accountEmail) {
+			throw new Error("webApp.accountBindings cannot bind an account subject to two emails");
+		}
+		subjectByEmail.set(accountEmail, subject);
+		emailBySubject.set(subject, accountEmail);
+		const accountAgent = `${subject}\n${agent.id}`;
+		if (accountAgents.has(accountAgent)) {
+			throw new Error("webApp.accountBindings cannot repeat an agent for one account");
+		}
+		accountAgents.add(accountAgent);
 	}
 	return {
 		host: listenerHost,
@@ -1261,6 +1276,13 @@ function webAppConfig(raw, environment) {
 			"webApp.maximumRequestBytes",
 			1024,
 			1024 * 1024,
+		),
+		maximumRunSeconds: integer(
+			webApp.maximumRunSeconds,
+			3600,
+			"webApp.maximumRunSeconds",
+			60,
+			86_400,
 		),
 		defaultProject,
 		websitePaintEnabled: boolean(webApp.websitePaintEnabled, false, "webApp.websitePaintEnabled"),
@@ -1974,6 +1996,9 @@ export async function loadConfig(path, environment = process.env) {
 			throw new Error(`routing.knownPhonePrincipals[${index}].targetId must reference an OCI target`);
 		}
 	}
+	if (scheduledWakes.webAppAccounts && !webApp) {
+		throw new Error("scheduledWakes.webAppAccounts requires webApp");
+	}
 	if (webApp) {
 		const configuredEmails = new Set(configuredPrincipals.map((principal) => principal.email));
 		const configuredPhones = new Set(configuredPhonePrincipals.map((principal) => principal.phone));
@@ -2008,7 +2033,10 @@ export async function loadConfig(path, environment = process.env) {
 			const principal = binding.principalEmail
 				? configuredPrincipals.find((candidate) => candidate.email === binding.principalEmail)
 				: configuredPhonePrincipals.find((candidate) => candidate.phone === binding.principalPhone);
-			if (principal.targetId !== binding.agent.targetId) {
+			// An email principal's own target is only where its mail goes by default;
+			// web contexts are keyed by agent, so a crew may span other targets.
+			// A phone relationship lives in exactly one target.
+			if (binding.principalPhone && principal.targetId !== binding.agent.targetId) {
 				throw new Error(`${label}.agent.targetId must match its principal target`);
 			}
 			const prior = agents.get(binding.agent.id);

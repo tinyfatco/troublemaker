@@ -148,6 +148,7 @@ test("loads a signed Gmail contact relay with a control-plane-owned project", as
 	assert.equal(config.zulip.agentDisplayName, "Operator");
 	assert.equal(config.scheduledWakes.mode, "off");
 	assert.deepEqual(config.scheduledWakes.contextIds, []);
+	assert.equal(config.scheduledWakes.webAppAccounts, false);
 	assert.deepEqual(config.phone, {
 		provider: "sendly",
 		directOnly: true,
@@ -206,6 +207,7 @@ test("loads a signed Gmail contact relay with a control-plane-owned project", as
 		assertionTtlSeconds: 60,
 		maximumRequestBytes: 128 * 1024,
 		defaultProject: undefined,
+		maximumRunSeconds: 3600,
 		websitePaintEnabled: false,
 		accountBindings: [{
 			accountEmail: "customer@example.com",
@@ -1145,6 +1147,23 @@ test("loads bounded scheduled wake shadow and exact host ownership", async () =>
 		await writeFile(path, JSON.stringify(raw));
 		await assert.rejects(loadConfig(path, ENVIRONMENT), /host mode requires at least one exact contextId/);
 
+		raw.scheduledWakes = { mode: "host", webAppAccounts: true };
+		await writeFile(path, JSON.stringify(raw));
+		config = await loadConfig(path, ENVIRONMENT);
+		assert.equal(config.scheduledWakes.webAppAccounts, true);
+		assert.deepEqual(config.scheduledWakes.contextIds, []);
+
+		raw.scheduledWakes = { mode: "host", webAppAccounts: "yes" };
+		await writeFile(path, JSON.stringify(raw));
+		await assert.rejects(loadConfig(path, ENVIRONMENT), /webAppAccounts must be a boolean/);
+
+		const { webApp } = raw;
+		delete raw.webApp;
+		raw.scheduledWakes = { mode: "host", webAppAccounts: true };
+		await writeFile(path, JSON.stringify(raw));
+		await assert.rejects(loadConfig(path, ENVIRONMENT), /webAppAccounts requires webApp/);
+		raw.webApp = webApp;
+
 		raw.scheduledWakes = { mode: "host", contextIds: ["front-desk:example:intake", "front-desk:example:intake"] };
 		await writeFile(path, JSON.stringify(raw));
 		await assert.rejects(loadConfig(path, ENVIRONMENT), /cannot repeat a context/);
@@ -1187,6 +1206,51 @@ test("bounds direct relationship burst latency and batch size", async () => {
 		raw.scheduler.relationshipBurstMaximumMessages = 1;
 		await writeFile(path, JSON.stringify(raw));
 		await assert.rejects(loadConfig(path, ENVIRONMENT), /scheduler\.relationshipBurstMaximumMessages/);
+	} finally {
+		await rm(directory, { recursive: true, force: true });
+	}
+});
+
+test("one account may hold a crew of agents on different targets", async () => {
+	const examplePath = fileURLToPath(new URL("../config.zulip.example.json", import.meta.url));
+	const directory = await mkdtemp(join(tmpdir(), "hostd-crew-config-"));
+	const path = join(directory, "config.json");
+	const load = async (raw) => {
+		await writeFile(path, JSON.stringify(raw));
+		return loadConfig(path, ENVIRONMENT);
+	};
+	try {
+		const base = JSON.parse(await readFile(examplePath, "utf8"));
+		const first = base.webApp.accountBindings[0];
+		delete first.principalPhone;
+		first.principalEmail = "customer@example.com";
+		const second = structuredClone(first);
+		second.agent = { id: "builder", name: "Builder", slug: "builder", email: "builder@example.com", targetId: "builder" };
+		const { targetId, ...identity } = second.agent;
+		const target = structuredClone(base.targets.find((candidate) => candidate.id === first.agent.targetId));
+		base.targets.push({ ...target, id: targetId, agent: identity, basePort: 33000, maxPort: 33099 });
+		base.webApp.accountBindings.push(second);
+
+		const config = await load(base);
+		assert.deepEqual(config.webApp.accountBindings.map((binding) => binding.agent.id), ["front-desk", "builder"]);
+		assert.equal(config.webApp.maximumRunSeconds, 3600);
+
+		const duplicate = structuredClone(base);
+		duplicate.webApp.accountBindings[1] = structuredClone(first);
+		await assert.rejects(load(duplicate), /cannot repeat an agent for one account/);
+
+		const twoSubjects = structuredClone(base);
+		twoSubjects.webApp.accountBindings[1].subject = "00000000-0000-4000-8000-000000000002";
+		await assert.rejects(load(twoSubjects), /account email to two subjects/);
+
+		const twoEmails = structuredClone(base);
+		twoEmails.webApp.accountBindings[1].accountEmail = "someone-else@example.com";
+		await assert.rejects(load(twoEmails), /account subject to two emails/);
+
+		const phone = structuredClone(base);
+		delete phone.webApp.accountBindings[1].principalEmail;
+		phone.webApp.accountBindings[1].principalPhone = base.routing.knownPhonePrincipals[0].phone;
+		await assert.rejects(load(phone), /must match its principal target/);
 	} finally {
 		await rm(directory, { recursive: true, force: true });
 	}

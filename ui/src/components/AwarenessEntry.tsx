@@ -17,6 +17,7 @@ import { ChannelBadge } from './ChannelBadge';
 import { Markdown } from './Markdown';
 import { ChatImage } from './ChatImage';
 import { parseWebsitePaintMessage, websitePaintElementLabel, type WebsitePaintRequest } from '../websitePaint';
+import { isAppRoutine } from '../eventLabel';
 
 function formatTime(ts: string): string {
   try {
@@ -75,12 +76,13 @@ interface AwarenessEntryProps {
   showChannels?: boolean;
 }
 
-function EventEntry({ channel, label, description, fullDescription, showChannels = true }: {
+function EventEntry({ channel, label, description, fullDescription, showChannels = true, timestamp }: {
   channel?: string;
   label: string;
   description: string;
   fullDescription?: string;
   showChannels?: boolean;
+  timestamp?: string;
 }) {
   const [expanded, setExpanded] = useState(false);
 
@@ -90,6 +92,7 @@ function EventEntry({ channel, label, description, fullDescription, showChannels
         {showChannels && channel && <ChannelBadge channel={channel} />}
         <span className="event-icon">{'\u25C6'}</span>
         <span className="event-name">{label}</span>
+        {timestamp && <span className="entry-timestamp">{formatTime(timestamp)}</span>}
       </div>
       {description && (
         <div
@@ -616,7 +619,8 @@ export const AwarenessEntryComponent = memo(function AwarenessEntryComponent({ e
       const eventFile = eventMatch[1].replace(/\.json$/, ''); // e.g. "daily-5am-checkin"
       const eventSource = eventMatch[2]; // e.g. "heartbeat" (optional)
       const eventDesc = (eventMatch[3] || '').trim();
-      const label = eventSource || eventFile;
+      const routine = isAppRoutine(eventFile);
+      const label = routine ? 'Routine' : eventSource || eventFile;
       // Heartbeat events always show as heartbeat channel, regardless of target channelId
       const displayChannel = (eventFile === 'heartbeat' || eventSource === 'heartbeat') ? 'heartbeat' : entry.channel;
       // Truncate long descriptions to first sentence
@@ -627,7 +631,8 @@ export const AwarenessEntryComponent = memo(function AwarenessEntryComponent({ e
           label={label}
           description={shortDesc}
           fullDescription={eventDesc.length > 60 ? eventDesc : undefined}
-          showChannels={showChannels}
+          showChannels={showChannels && !routine}
+          timestamp={routine ? entry.timestamp : undefined}
         />
       );
     }

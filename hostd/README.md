@@ -498,6 +498,7 @@ only a project that already belongs to that principal.
     "issuer": "fat-platform",
     "audience": "troublemaker-hostd-web",
     "assertionTtlSeconds": 60,
+    "maximumRunSeconds": 3600,
     "accountBindings": [
       {
         "accountEmail": "product-login@example.com",
@@ -545,12 +546,21 @@ relationship has not been created yet or resolves to more than one context. An
 email binding retains the per-principal/per-project web behavior for products
 that do not use the shared phone.
 
-The principal and target must already exist, and the target must match the
-corresponding `routing.knownPhonePrincipals[].targetId` or
-`routing.knownPrincipals[].targetId`. These bindings authorize a Fat Platform
-route; they do not provision a context or use the legacy Supabase `agents`
-table. Hostd creates or wakes the already-scoped runtime through its normal
-fenced scheduler.
+One account may bind several agents through the same `principalEmail`, each on
+its own target. Only the target named by that principal's
+`routing.knownPrincipals[].targetId` then holds site deploy authority for its
+projects; the other agents receive no site bindings or site factory. Removing
+an agent's binding does not give that authority back.
+
+A message sent from the app keeps its runtime awake after the page closes, for
+at most `webApp.maximumRunSeconds` (default `3600`). A context holds at most
+four such streams; a fifth returns `429 too_many_runs`.
+
+The principal and target must already exist. For a phone binding, the target
+must match `routing.knownPhonePrincipals[].targetId`. These bindings authorize
+a Fat Platform route; they do not provision a context or use the legacy
+Supabase `agents` table. Hostd creates or wakes the already-scoped runtime
+through its normal fenced scheduler.
 
 The listener must remain on loopback. If a remote product server needs it,
 publish only this listener through an authenticated outbound tunnel; never
@@ -560,8 +570,9 @@ not enter a browser, model context, runtime environment, or workspace.
 
 The gateway returns redacted session, named-agent, project, and capability
 metadata. It proxies only the portable status, awareness, live-stream, message,
-stop, and shared-desktop routes. It does not accept caller-selected context IDs,
-runtime ports, target IDs, or Sites grant identifiers. Message bodies remain
+stop, and shared-desktop routes, and serves routines itself without the runtime.
+It does not accept caller-selected context IDs, runtime ports, target IDs, or
+Sites grant identifiers. Message bodies remain
 authored by the authenticated user or agent; the gateway supplies routing
 metadata but never writes visible fallback text.
 
@@ -868,7 +879,9 @@ not reported as runnable queue depth. A lease that expires after the runtime
 reported `running` becomes `uncertain` and is not replayed, because an external
 side effect may already have happened. Idle runtimes are
 stopped after `scheduler.idleSeconds`, and the least-recently-active idle runtime is evicted
-when a new context needs a full host's slot. Workspaces remain durable.
+when a new context needs a full host's slot. While every slot is held by active
+work, the event waits in the queue without using up a delivery attempt.
+Workspaces remain durable.
 
 Build `hostd/Containerfile.runtime` from a verified checkout and set
 `immutableImage: true`. In that mode the runtime uses code baked into the image
@@ -892,8 +905,8 @@ attention watcher unchanged. `shadow` indexes and validates delayed prompts
 without materializing an event or waking a context. An empty shadow
 `contextIds` list observes all Hostd contexts; optional exact IDs narrow it.
 
-`host` mode requires at least one exact `contextId`. Only those contexts move
-one-shot and periodic ownership to Hostd. Immediate prompts and legacy
+`host` mode requires at least one exact `contextId`, or `webAppAccounts`
+(below). Only those contexts move one-shot and periodic ownership to Hostd. Immediate prompts and legacy
 `events/` schedules remain runtime-owned. Hostd reads only bounded regular
 files under that context's derived `attention/queue/`, stores schedule
 generations and deterministic periodic fire times in SQLite, revalidates the
@@ -902,10 +915,28 @@ one unique queued event. A stopped context is cold-started through the normal
 capacity manager and receives the occurrence on an authenticated
 context-scoped `/scheduled-prompt/inbound` route.
 
+`scheduledWakes.webAppAccounts` (default `false`, requires `webApp`) also hands
+Hostd the schedules of every configured `webApp.accountBindings` agent in
+`host` mode. The contexts are resolved once at startup, before first contact, so
+a phone-bound account whose relationship does not exist yet is picked up by a
+later restart. Heartbeat and compaction never start one of these agents while it
+sleeps; they still run while it is awake. Explicit `contextIds` keep waking for
+both. Turning this on restarts online containers, so do it while they are idle,
+and deploy a runtime image that accepts scheduled `web-app:` prompts first.
+
+For contexts Hostd owns, the web app session reports `capabilities.routines` and
+the gateway serves `GET /v1/app/routines`, `POST /v1/app/routines/create` with
+`{text, days, time, timezone}` and `POST /v1/app/routines/delete` with `{id}`.
+None of them starts a container. Hostd builds the cron expression itself and
+rejects raw cron. An agent holds at most 20 routines, viewers can only list
+them, and a context Hostd does not own returns `409 routines_not_available`. A
+time skipped by daylight saving runs an hour later; a repeated time runs once.
+
 Periodic downtime coalesces to at most the newest eligible slot inside the
 grace window; backlog replay is bounded. Configured limits cap contexts per
 scan, files and schedules per context, file/prompt size, due events per tick,
 catch-up slots, hourly occurrences, cron frequency, and one-shot horizon.
+Routines created through the app have their own allowance of 20 an hour.
 One-shot sources are archived after durable materialization. A signed `noop`
 action exists for isolated rollout canaries; it exercises cold start,
 authentication, receipts, and idempotency without invoking a model or external

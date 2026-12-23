@@ -1,3 +1,5 @@
+import { RuntimeCapacityError } from "./runtime.mjs";
+
 export class EventScheduler {
 	constructor({ config, store, runtime }) {
 		this.config = config;
@@ -59,6 +61,11 @@ export class EventScheduler {
 			}
 			console.log(`troublemaker-hostd: runtime accepted ${event.source} event ${event.id} for ${event.contextId}`);
 		} catch (error) {
+			if (error instanceof RuntimeCapacityError) {
+				this.store.deferEvent(event.id, error.message, event.leaseToken);
+				console.warn(`troublemaker-hostd: ${event.id} is waiting for a runtime slot`);
+				return;
+			}
 			this.store.failEvent(
 				event.id,
 				error instanceof Error ? error.message : String(error),
