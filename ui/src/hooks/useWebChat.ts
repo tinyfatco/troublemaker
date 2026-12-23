@@ -9,6 +9,7 @@
 
 import { useState, useCallback, useRef } from 'react';
 import { postMessageUrl, stopActiveMessage } from '../console-api';
+import { messageErrorText } from '../messageError';
 import { createStreamRequestGate } from '../streamRequestGate';
 import { debugStream, summarizeEntry, summarizeEvent } from '../streamDebug';
 import type { AwarenessEntry } from '../types';
@@ -239,8 +240,7 @@ export function useWebChat(): UseWebChatReturn {
       if (!controls.isActive()) return;
 
       if (!response.ok) {
-        const errText = await response.text();
-        throw new Error(errText || `HTTP ${response.status}`);
+        throw new Error(messageErrorText(await response.text(), response.status));
       }
 
       if (response.body) {
@@ -363,8 +363,7 @@ export function useWebChat(): UseWebChatReturn {
       }
 
       if (!response || !response.ok) {
-        const errText = response ? await response.text() : 'No response';
-        throw new Error(errText || `HTTP ${response?.status}`);
+        throw new Error(response ? messageErrorText(await response.text(), response.status) : 'No response');
       }
 
       if (!response.body) throw new Error('No response body');

@@ -553,8 +553,9 @@ projects; the other agents receive no site bindings or site factory. Removing
 an agent's binding does not give that authority back.
 
 A message sent from the app keeps its runtime awake after the page closes, for
-at most `webApp.maximumRunSeconds` (default `3600`). A context holds at most
-four such streams; a fifth returns `429 too_many_runs`.
+at most `webApp.maximumRunSeconds` (default `3600`). Each
+follow-up sent during a run holds its own stream until the run ends. A context
+holds at most 20 such streams; the next message returns `429 too_many_runs`.
 
 The principal and target must already exist. For a phone binding, the target
 must match `routing.knownPhonePrincipals[].targetId`. These bindings authorize
