@@ -957,7 +957,9 @@ function relayUpgrade(upstream, socket) {
 	socket.pipe(upstream);
 }
 
-const MAXIMUM_HELD_RUNS = 4;
+// Every follow-up sent during a run holds its own stream until that run ends,
+// so this bounds messages per run, not separate runs.
+const MAXIMUM_HELD_RUNS = 20;
 
 export function createWebAppServer(state, {
 	fetchImpl = fetch,

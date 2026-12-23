@@ -1233,13 +1233,13 @@ test("caps held runs per context, reports them as working and never blocks shutd
 	const appPort = await listen(appServer);
 	const page = new AbortController();
 	try {
-		for (let index = 0; index < 4; index += 1) {
+		for (let index = 0; index < 20; index += 1) {
 			assert.equal((await sendMessage(appPort, page.signal)).status, 200);
 		}
 		const refused = await sendMessage(appPort);
 		assert.equal(refused.status, 429);
 		assert.deepEqual(await refused.json(), { error: "too_many_runs" });
-		assert.equal(open.size, 4);
+		assert.equal(open.size, 20);
 
 		const path = "/v1/app/session?project=website";
 		const session = await fetch(`http://127.0.0.1:${appPort}${path}`, { headers: signedHeaders("GET", path) });
