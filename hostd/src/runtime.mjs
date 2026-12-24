@@ -123,7 +123,7 @@ export function serviceMailboxRuntimeEnvironment(config, target, contextId) {
 	};
 }
 
-function storeReaderGrant(config, target, contextId) {
+export function storeReaderGrant(config, target, contextId) {
 	const grant = config.storeReader?.grantsByContextId.get(contextId);
 	return grant?.targetId === target.id ? grant : undefined;
 }

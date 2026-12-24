@@ -80,6 +80,7 @@ async function withServer(ingress: ScheduledPromptWebhookIngress, work: (base: s
 const directory = await mkdtemp(join(tmpdir(), "scheduled-prompt-ingress-"));
 let runs = 0;
 let compactions = 0;
+const storeChecks: MomEvent[] = [];
 const heartbeat = adapter(async (event) => {
 	runs++;
 	assert.match(event.text, /^\[ATTENTION:example\.json:one-shot:/);
@@ -100,6 +101,7 @@ function makeIngress() {
 		hostContextId: "front-desk:example:intake",
 		adapters: [heartbeat],
 		onCompact: async () => { compactions++; },
+		onWeeklyStoreCheck: async (event) => { storeChecks.push(event); },
 	});
 	ingress.setHandler(handler);
 	return ingress;
@@ -157,14 +159,24 @@ try {
 			})),
 		});
 		assert.equal(compact.status, 202);
+
+		const storeCheck = (idCharacter: string, event: Record<string, unknown>) => fetch(base, {
+			method: "POST",
+			headers: { authorization: "Bearer exact-scheduled-token", "content-type": "application/json" },
+			body: JSON.stringify(payload(idCharacter, { event: { text: "weekly", action: "weekly_store", ...event } })),
+		});
+		const weekly = { type: "periodic", schedule: "0 8 * * 1", timezone: "UTC", channelId: "web-app:website" };
+		assert.equal((await storeCheck("9", { type: "one-shot", at: "2026-06-01T00:00:00.000Z" })).status, 400);
+		assert.equal((await storeCheck("8", weekly)).status, 202);
 		await waitFor(async () => {
 			try {
 				const lines = (await readFile(join(directory, "scheduled-inbound-deliveries.jsonl"), "utf8")).trim().split("\n");
-				return lines.length === 3;
+				return lines.length === 4;
 			} catch { return false; }
 		}, "durable scheduled delivery receipts were not recorded");
 		assert.equal(compactions, 1);
-		assert.equal(runs, 1, "no-op and compaction do not invoke a model run");
+		assert.deepEqual(storeChecks.map(({ channel }) => channel), ["web-app:website"]);
+		assert.equal(runs, 1, "no-op, compaction and the store check do not invoke a model run");
 	});
 
 	let scheduledPhoneScope: ReturnType<typeof currentHostDeliveryScope>;

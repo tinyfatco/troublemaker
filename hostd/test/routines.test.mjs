@@ -235,6 +235,27 @@ test("a sleeping agent's routine is created, fired once and deleted without star
 	}
 });
 
+test("the weekly store check is marked for code only when the agent reads a store", async () => {
+	const subject = await fixture();
+	try {
+		const request = { ...REQUEST, text: "Send me the weekly store check.", days: [1] };
+		const action = async ({ body }) => JSON.parse(
+			await readFile(join(subject.queue(), `${body.routine.id}.json`), "utf8"),
+		).action;
+		assert.equal(await action(await subject.request("routines/create", request)), undefined);
+		subject.config.storeReader = {
+			grantsByContextId: new Map([[subject.contextId, { targetId: "scout", storeId: "example" }]]),
+		};
+		assert.equal(await action(await subject.request("routines/create", REQUEST)), undefined);
+		const weekly = await subject.request("routines/create", request);
+		assert.equal(await action(weekly), "weekly_store");
+		const listed = (await subject.request("routines")).body.routines;
+		assert.deepEqual(listed.find(({ id }) => id === weekly.body.routine.id), weekly.body.routine);
+	} finally {
+		await subject.close();
+	}
+});
+
 test("a first routine and a first message share one workspace provision", async () => {
 	const subject = await fixture();
 	const provision = subject.runtime.provisionOciContext.bind(subject.runtime);

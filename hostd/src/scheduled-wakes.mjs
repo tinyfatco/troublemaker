@@ -11,6 +11,8 @@ export const TIME_OF_DAY = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
 const MAX_JITTER_FRACTION = 0.45;
 export const MAXIMUM_ROUTINES = 20;
 export const ROUTINE_EVENT_TYPE = "tinyfat_routine";
+// The runtime writes this message with code, so it still goes out when the model fails.
+export const WEEKLY_STORE_ACTION = "weekly_store";
 
 function iso(timestampMs) {
 	return new Date(timestampMs).toISOString();
@@ -242,11 +244,11 @@ export function parseHostScheduledEvent(content, {
 		throw new Error(`text must be at most ${maximumPromptBytes} UTF-8 bytes`);
 	}
 	const action = data.action === undefined ? undefined : boundedText(data.action, "action", 16);
-	if (action && !["compact", "noop"].includes(action)) {
-		throw new Error("action must be compact or noop");
+	if (action && !["compact", "noop", WEEKLY_STORE_ACTION].includes(action)) {
+		throw new Error("action must be compact, noop or weekly_store");
 	}
-	if (action === "compact" && data.type !== "periodic") {
-		throw new Error("compact is supported only for periodic schedules");
+	if (["compact", WEEKLY_STORE_ACTION].includes(action) && data.type !== "periodic") {
+		throw new Error(`${action} is supported only for periodic schedules`);
 	}
 	const delivery = {
 		channelId: data.channelId === undefined ? "heartbeat" : boundedText(data.channelId, "channelId", 256),

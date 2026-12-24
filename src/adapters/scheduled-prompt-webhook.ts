@@ -25,7 +25,7 @@ interface ScheduledEventPayload {
 	replyTargetDescription?: string;
 	threadTs?: string;
 	followUp?: FollowUpWakeMetadata;
-	action?: "compact" | "noop";
+	action?: "compact" | "noop" | "weekly_store";
 }
 
 interface ScheduledPromptPayload {
@@ -47,6 +47,7 @@ export interface ScheduledPromptWebhookConfig {
 	hostContextId: string;
 	adapters: PlatformAdapter[];
 	onCompact?: () => Promise<void>;
+	onWeeklyStoreCheck?: (event: MomEvent) => Promise<void>;
 }
 
 function boundedString(value: unknown, label: string, maximum: number, fallback?: string): string {
@@ -100,8 +101,8 @@ function validatePayload(value: unknown, expectedContextId: string): ScheduledPr
 	const type = input.event.type as ScheduledEventPayload["type"];
 	const text = boundedString(input.event.text, "event.text", 32 * 1024);
 	const action = input.event.action;
-	if (action !== undefined && !["compact", "noop"].includes(action)) throw new Error("event.action is invalid");
-	if (action === "compact" && type !== "periodic") throw new Error("event.action is invalid");
+	if (action !== undefined && !["compact", "noop", "weekly_store"].includes(action)) throw new Error("event.action is invalid");
+	if ((action === "compact" || action === "weekly_store") && type !== "periodic") throw new Error("event.action is invalid");
 	const at = type === "one-shot" ? boundedString(input.event.at, "event.at", 64) : undefined;
 	if (at && Number.isNaN(Date.parse(at))) throw new Error("event.at is invalid");
 	const periodicSchedule = type === "periodic"
@@ -222,6 +223,9 @@ export class ScheduledPromptWebhookIngress {
 			} else if (payload.event.action === "compact") {
 				if (!this.config.onCompact) throw new Error("scheduled compaction is unavailable");
 				await this.config.onCompact();
+			} else if (payload.event.action === "weekly_store") {
+				if (!this.config.onWeeklyStoreCheck) throw new Error("weekly store check is unavailable");
+				await this.config.onWeeklyStoreCheck(syntheticEvent(payload));
 			} else {
 				const event = syntheticEvent(payload);
 				const adapter = this.resolveAdapter(event);

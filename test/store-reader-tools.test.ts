@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { createStoreReaderToolDefinitions } from "../src/tools/store-reader.js";
+import { createStoreReaderToolDefinitions, readWeeklyCheck } from "../src/tools/store-reader.js";
+import { acceptedSuggestion, weeklyFigures, weeklyMessage } from "../src/weekly-store-message.js";
 
 assert.deepEqual(createStoreReaderToolDefinitions({}), [], "tools stay hidden without a Hostd grant");
 
@@ -54,9 +55,9 @@ const item = (product: string, available: number | null, days_left: number | nul
 	pace_days: days_left === null ? null : 7, sells_when_out: false, ...extra,
 });
 const stock = { ok: true, sales_rate: "available", complete: true, items: [item("Lamp", 90, 60), item("Old mug", 0, null)] };
-async function weekly(replies: { sales?: unknown; stock?: unknown }) {
+async function weekly(replies: { sales?: unknown; stock?: unknown }): Promise<any> {
 	const paths: string[] = [];
-	const tool = createStoreReaderToolDefinitions({
+	const options = {
 		baseUrl: "http://host.example:3099",
 		token: "synthetic-capability",
 		contextId: "front-desk:relationship:example",
@@ -66,10 +67,17 @@ async function weekly(replies: { sales?: unknown; stock?: unknown }) {
 			const body = replies[path as "sales" | "stock"];
 			return body ? Response.json(body) : Response.json({ error: "store_provider_unavailable" }, { status: 503 });
 		}) as typeof fetch,
-	}).find(({ name }) => name === "store_weekly_check")!;
-	const result = await tool.execute("call", {} as never, undefined as never, undefined as never, undefined as never);
+	};
+	const check = await readWeeklyCheck(options);
 	assert.deepEqual(paths.sort(), ["sales:7", "stock:"]);
-	return JSON.parse((result.content[0] as { text: string }).text);
+	// In chat, the agent gets the same finished text and none of the raw figures.
+	const tool = createStoreReaderToolDefinitions(options).find(({ name }) => name === "store_weekly_check")!;
+	const result = await tool.execute("call", {} as never, undefined as never, undefined as never, undefined as never);
+	assert.deepEqual(JSON.parse((result.content[0] as { text: string }).text), {
+		status: check.status,
+		message: weeklyFigures(check),
+	});
+	return check;
 }
 
 const quiet = await weekly({ sales, stock });
@@ -97,17 +105,10 @@ const keepsSelling = await weekly({ sales, stock: { ...stock, items: madeToOrder
 assert.equal(keepsSelling.status, "nothing_needs_attention");
 assert.equal(keepsSelling.stock.running_low_count, 0);
 assert.deepEqual(keepsSelling.stock.running_low, []);
-assert.equal(keepsSelling.stock.low_but_keeps_selling_when_out, 2);
 assert.equal(keepsSelling.stock.out_of_stock_without_recent_sales, 0);
 const mixed = await weekly({ sales, stock: { ...stock, items: [...madeToOrder, item("Mug", 2, 3)] } });
 assert.equal(mixed.status, "needs_attention");
 assert.deepEqual(mixed.stock.running_low.map((row: any) => row.product), ["Mug"]);
-
-// A quiet week still has to mention items sitting at zero.
-assert.match(
-	tools[3]!.description,
-	/nothing_needs_attention[^"]*If out_of_stock_without_recent_sales is above zero, add that count/,
-);
 
 const halved = { ...sales, current: { orders: 5, total: "300.00" } };
 const drop = await weekly({ sales: { ...halved, previous: { orders: 10, total: "600.00" } }, stock });
@@ -133,11 +134,62 @@ assert.deepEqual(Object.keys(noStock.stock), ["read", "error"]);
 const noPace = await weekly({ sales, stock: { ...stock, sales_rate: "store_orders_incomplete" } });
 assert.equal(noPace.status, "could_not_check_everything");
 assert.equal(noPace.stock.running_low_count, null);
-assert.equal(noPace.stock.low_but_keeps_selling_when_out, null);
 assert.equal((await weekly({ sales: { ...sales, complete: false }, stock })).status, "could_not_check_everything");
 assert.equal((await weekly({ sales: { ok: true }, stock })).sales.read, false);
 const nothing = await weekly({});
 assert.equal(nothing.sales.read || nothing.stock.read, false);
+
+// Code writes every sentence with a figure.
+const salesText = "Sales: 6 orders and $540.00 in the last 7 days, compared with 8 orders and $600.00 in the 7 days before.";
+const estimateText = "Days left is an estimate. It may be too high for items that are new or were recently out of stock.";
+assert.equal(weeklyFigures(quiet), `Nothing needs attention this week.\n\n${salesText}\n\n1 item is out of stock but had no recent sales.`);
+assert.equal(weeklyFigures(low), `${salesText}\n\n2 items are running low:\n- Gone: out of stock.\n- Edge: 14 in stock, about 14 days left at the pace of the last 7 days.\n\n${estimateText}`);
+assert.match(weeklyFigures(many), /\n8 items are running low\. The 5 most urgent:\n- Item 0: out of stock\.\n- Item 1: 1 in stock, about 1 day left/);
+assert.equal(weeklyFigures(drop).split("\n\n")[0], "Sales: 5 orders and $300.00 in the last 7 days, compared with 10 orders and $600.00 in the 7 days before. That is a drop of 50%.");
+assert.match(weeklyFigures(drop), /\n\nNothing is running low\.$/);
+assert.equal(weeklyFigures(noSales), "Sales could not be read this time.\n\nNothing is running low.\n1 item is out of stock but had no recent sales.");
+assert.equal(weeklyFigures(noStock), `${salesText}\n\nStock could not be read this time.`);
+assert.equal(weeklyFigures(noPace), `${salesText}\n\nStock was read, but recent sales of each item were not, so this check cannot say what is running low.`);
+assert.equal(weeklyFigures(nothing), "Sales could not be read this time.\n\nStock could not be read this time.");
+const partial = weeklyFigures(await weekly({ sales: { ...sales, complete: false }, stock: { ...stock, complete: false } }));
+assert.match(partial, /these sales figures may be incomplete\./);
+assert.match(partial, /Not all stock could be read/);
+assert.doesNotMatch(partial, /Nothing/);
+const oddNames = weeklyFigures(await weekly({ sales: { ...sales, currency: "EUR" }, stock: { ...stock, items: [
+	item("[Sale](https://example.com) *Mug*\n# Hi", 1234, 0, { variant: "Large" }),
+] } }));
+assert.match(oddNames, /€540\.00/);
+assert.match(oddNames, /\n- Sale\(https:\/\/example\.com\) Mug # Hi \(Large\): 1,234 in stock, less than a day left/);
+
+// The model only ever adds one plain line, and never a number.
+assert.equal(acceptedSuggestion(" Reorder the Edge lamp soon.\n"), "Reorder the Edge lamp soon.");
+for (const reply of [
+	"", "Order 20 more.", "Order twenty more.", "Order a dozen.", "Sales rose by half.", "Order ２０ more.", "Order ½ more.",
+	"Reorder soon.\nAlso check sales.", "See [this](x).", "Visit www.example.com.", "**Reorder** soon.", "x".repeat(201),
+]) assert.equal(acceptedSuggestion(reply), null, reply);
+
+const lowText = weeklyFigures(low);
+const prompts: string[] = [];
+assert.equal(await weeklyMessage(low, async (system, text) => {
+	assert.match(system, /Never use a number/);
+	prompts.push(text);
+	return "Reorder the empty item first.";
+}), `${lowText}\n\nSuggestion: Reorder the empty item first.`);
+assert.deepEqual(prompts, [lowText]);
+const skipped: string[] = [];
+const onSkipped = (reason: string) => { skipped.push(reason); };
+assert.equal(await weeklyMessage(low, async () => { throw new Error("no model"); }, { onSkipped }), lowText);
+assert.equal(await weeklyMessage(low, async () => "Order 20 more.", { onSkipped }), lowText);
+let aborted = false;
+assert.equal(await weeklyMessage(low, (_system, _text, signal) => {
+	signal.addEventListener("abort", () => { aborted = true; });
+	return new Promise(() => {});
+}, { onSkipped, timeoutMs: 5 }), lowText);
+assert.equal(aborted, true);
+assert.deepEqual(skipped, ["no model", "the reply broke the rules", "the model took too long"]);
+for (const calm of [quiet, nothing]) {
+	assert.equal(await weeklyMessage(calm, async () => assert.fail("no suggestion is asked for")), weeklyFigures(calm));
+}
 
 const proposalTools = createStoreReaderToolDefinitions({
 	baseUrl: "http://host.example:3099",
