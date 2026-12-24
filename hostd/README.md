@@ -108,6 +108,45 @@ When this setting is enabled, generic email adapter delivery fails closed; the
 runtime must save a draft and may then send that exact draft autonomously within
 the verified context.
 
+## Read-only store tools
+
+`storeReader` lets an exact context read one Shopify store through Hostd:
+
+```json
+{
+  "storeReader": {
+    "apiVersion": "2026-10",
+    "stores": [{
+      "id": "example",
+      "shopDomain": "example-store.myshopify.com",
+      "clientIdEnv": "EXAMPLE_STORE_CLIENT_ID",
+      "clientSecretEnv": "EXAMPLE_STORE_CLIENT_SECRET"
+    }],
+    "grants": [{
+      "targetId": "front-desk",
+      "contextId": "front-desk:relationship:relationship-example",
+      "storeId": "example"
+    }]
+  }
+}
+```
+
+- The granted agent gets `store_sales`, `store_stock` and `store_products`.
+  They run fixed queries, never select customer fields, and return totals and
+  product rows. Neither the agent nor its request can choose the store.
+- Hostd keeps the client ID, secret and access token. The container receives
+  only a capability for these routes. Hostd does not write store data to disk,
+  but tool results become part of the agent's own conversation history.
+- Hostd refuses an app with any scope beyond `read_inventory`,
+  `read_locations`, `read_orders` and `read_products`. Use a dedicated app.
+- Authentication uses Shopify's client credentials grant, which works only for
+  stores in the same Shopify organization as the app.
+- If Shopify refuses order access, `store_sales` returns
+  `store_orders_access_denied`. Stock and products keep working, without a
+  days-left estimate. Hostd logs Shopify's explanation.
+- Test orders are left out unless the store sets `includeTestOrders: true`.
+- Results set `complete: false` when a store exceeds the paging limits.
+
 ## Host-owned OpenAI models
 
 Top-level `openAi` moves selected OCI runtimes onto one Hostd-owned Responses
