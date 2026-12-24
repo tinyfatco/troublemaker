@@ -252,8 +252,10 @@ export class HostStoreReader {
 				await this.sleep(1_000 * throttled);
 				continue;
 			}
-			if (codes.includes("ACCESS_DENIED")) {
-				const denied = errors.find((error) => error?.extensions?.code === "ACCESS_DENIED");
+			// Missing protected customer data approval can arrive as a message without a code.
+			const denied = errors.find((error) => error?.extensions?.code === "ACCESS_DENIED"
+				|| /\bnot approved to (?:access|use)\b/i.test(String(error?.message ?? "")));
+			if (denied) {
 				// Shopify's explanation names the missing approval and holds no store data.
 				this.log(`troublemaker-hostd: store ${resource} access denied: ${line(denied.message, 500)}`);
 				throw new StoreReaderError(502, `store_${resource}_access_denied`);
@@ -417,7 +419,7 @@ export class HostStoreReader {
 			items,
 			complete,
 			sales_rate: salesRate,
-			basis: `days_left is available stock divided by average daily units sold over the last ${rateDays} days. It is an estimate, and null when there is no sales rate.`,
+			basis: `days_left is available stock divided by average daily units sold over the last ${rateDays} days. It is an estimate, and null when there is no sales rate. It reads too high for items that were new or out of stock during those days, because it divides by all ${rateDays} days.`,
 			notice: NOTICE,
 		};
 	}

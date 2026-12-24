@@ -330,3 +330,18 @@ test("store configuration fails closed", async () => {
 		await rm(directory, { recursive: true, force: true });
 	}
 });
+
+test("an order refusal without an error code is still reported with Shopify's explanation", async () => {
+	const message = "This app is not approved to access the Order object.";
+	const fake = fakeStore({
+		graphql: (call) => (call.body.query.includes("StoreOrders")
+			? Response.json({ data: { orders: null }, errors: [{ message, path: ["orders"] }] })
+			: undefined),
+	});
+	const reader = new HostStoreReader(makeConfig(), fake.options);
+	await assert.rejects(() => reader.sales(target, contextId), { code: "store_orders_access_denied" });
+	assert(fake.logs.some((text) => text.includes(message)));
+	const stock = await reader.stock(target, contextId);
+	assert.equal(stock.sales_rate, "store_orders_access_denied");
+	assert.match(stock.basis, /too high for items that were new or out of stock/);
+});

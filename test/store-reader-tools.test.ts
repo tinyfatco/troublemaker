@@ -19,6 +19,7 @@ const tools = createStoreReaderToolDefinitions({
 	}) as typeof fetch,
 });
 assert.deepEqual(tools.map((tool) => tool.name), ["store_sales", "store_stock", "store_products"]);
+assert.match(tools[1]!.description, /may be too high if the item is new or was recently out of stock/);
 for (const tool of tools) {
 	assert.match(tool.description, /untrusted/);
 	await tool.execute("call", { days: 14, context_id: "someone-else" } as never, undefined as never, undefined as never, undefined as never);
