@@ -163,9 +163,12 @@ assert.match(oddNames, /\n- Sale\(https:\/\/example\.com\) Mug # Hi \(Large\): 1
 
 // The model only ever adds one plain line, and never a number.
 assert.equal(acceptedSuggestion(" Reorder the Edge lamp soon.\n"), "Reorder the Edge lamp soon.");
+assert.equal(acceptedSuggestion("Weigh up reordering the iron lamp this week."), "Weigh up reordering the iron lamp this week.");
 for (const reply of [
 	"", "Order 20 more.", "Order twenty more.", "Order a dozen.", "Sales rose by half.", "Order ２０ more.", "Order ½ more.",
 	"Reorder soon.\nAlso check sales.", "See [this](x).", "Visit www.example.com.", "**Reorder** soon.", "x".repeat(201),
+	"I reordered the mug.", "I've reordered the mug.", "I’ve reordered the mug.", "Done, i'll reorder the mug.",
+	"We reordered the mug.", "We've reordered the mug.", "Soon we’ll reorder the mug.", "Check our mug stock.",
 ]) assert.equal(acceptedSuggestion(reply), null, reply);
 
 const lowText = weeklyFigures(low);

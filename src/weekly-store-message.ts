@@ -8,6 +8,8 @@ const NUMBER = new RegExp(
 	+ "|half|halve[ds]?|doubled?|triple[ds]?|twice|percent)\\b",
 	"iu",
 );
+/** Also catches I've, I'll, we've and we'll: an apostrophe ends the word. */
+const SPEAKS_AS_SOMEONE = /\b(?:I|we|our)\b/iu;
 
 const SUGGESTION_PROMPT = [
 	"A store owner is about to read the weekly check below. Reply with one short, plain sentence suggesting one next step for the most urgent point, and nothing else.",
@@ -84,13 +86,14 @@ export function weeklyFigures(check: WeeklyCheck): string {
 	].filter(Boolean).join("\n\n");
 }
 
-/** The model's one line, or null when it holds a number or anything beyond a short plain sentence. */
+/** The model's one line, or null when it holds a number, speaks as I or we, or is anything beyond a short plain sentence. */
 export function acceptedSuggestion(reply: string): string | null {
 	const text = reply.trim();
 	if (
 		!text
 		|| text.length > SUGGESTION_CHARACTERS
 		|| NUMBER.test(text)
+		|| SPEAKS_AS_SOMEONE.test(text)
 		|| /[\n\r\\`*_[\]<>|~]|:\/\/|www\./i.test(text)
 	) return null;
 	return text;

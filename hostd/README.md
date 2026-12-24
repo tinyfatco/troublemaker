@@ -142,7 +142,7 @@ the verified context.
   with a store grant, Hostd marks that routine `weekly_store`. The runtime then
   writes the message itself and asks the model only for one suggestion, when
   something needs attention. A suggestion that fails, takes over 60 seconds or
-  contains a number is left out, and the figures still go out. The message
+  contains a number, I, we or our is left out, and the figures still go out. The message
   appears in the owner's app chat; Hostd does not notify them of it. Deploy a
   runtime image that accepts `weekly_store` before the Hostd that sends it.
 - Hostd keeps the client ID, secret and access token. The container receives
