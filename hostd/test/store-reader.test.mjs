@@ -173,6 +173,28 @@ test("queries never ask for customer details or changes", async () => {
 	assert.doesNotMatch(queries, /mutation|customer|email|phone|address|note/i);
 });
 
+test("customer details never reach the output, even if Shopify sends them", async () => {
+	const person = {
+		email: "sample.buyer001@example.com",
+		phone: "+15550100",
+		note: "Leave with Sample Buyer",
+		customer: { id: "customer-1", displayName: "Sample Buyer", email: "sample.buyer001@example.com" },
+		shippingAddress: { name: "Sample Buyer", address1: "1 Example Street" },
+	};
+	const fake = fakeStore({
+		orders: [order(1, "10.00", [{ ...item("v1", "Mug", 2), ...person }], person)],
+		variants: [variant("v1", "Mug", 4)],
+		products: [{ id: "p1", title: "Mug", status: "ACTIVE", variants: page([]) }],
+	});
+	const reader = new HostStoreReader(makeConfig(), fake.options);
+	const sales = await reader.sales(target, contextId);
+	const stock = await reader.stock(target, contextId);
+	assert.equal(sales.current.orders, 1);
+	assert.equal(stock.items[0].units_sold, 2);
+	const output = JSON.stringify([sales, stock, await reader.products(target, contextId), fake.logs]);
+	assert.doesNotMatch(output, /sample.?buyer|example\.com|5550100|customer-1|Example Street/i);
+});
+
 test("stock estimates days left and puts the soonest to run out first", async () => {
 	const fake = fakeStore({
 		orders: [order(5, "10.00", [item("v2", "Throw", 30), item("v3", "Lamp", 6)])],
