@@ -134,6 +134,17 @@ the verified context.
 - The granted agent gets `store_sales`, `store_stock` and `store_products`.
   They run fixed queries, never select customer fields, and return totals and
   product rows. Neither the agent nor its request can choose the store.
+- `store_weekly_check` combines sales and stock into one finished message. Code
+  writes every sentence with a figure. It lists items with 14 days or less left
+  and reports a failed read as failed, never as zero.
+- To send it on a schedule, create a routine with exactly the text
+  `Send me the weekly store check.` (see Scheduled wakes below). For an agent
+  with a store grant, Hostd marks that routine `weekly_store`. The runtime then
+  writes the message itself and asks the model only for one suggestion, when
+  something needs attention. A suggestion that fails, takes over 60 seconds or
+  contains a number, I, we or our is left out, and the figures still go out. The message
+  appears in the owner's app chat; Hostd does not notify them of it. Deploy a
+  runtime image that accepts `weekly_store` before the Hostd that sends it.
 - Hostd keeps the client ID, secret and access token. The container receives
   only a capability for these routes. Hostd does not write store data to disk,
   but tool results become part of the agent's own conversation history.

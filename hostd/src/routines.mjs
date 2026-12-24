@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { open, readdir, rename, unlink } from "node:fs/promises";
 import { basename, join } from "node:path";
-import { hostOwnsScheduledWakes } from "./runtime.mjs";
+import { hostOwnsScheduledWakes, storeReaderGrant } from "./runtime.mjs";
 import {
 	MAXIMUM_ROUTINES,
 	openScheduleDirectory,
@@ -11,9 +11,11 @@ import {
 	ROUTINE_EVENT_TYPE,
 	SAFE_FILENAME,
 	TIME_OF_DAY,
+	WEEKLY_STORE_ACTION,
 } from "./scheduled-wakes.mjs";
 
 const MAXIMUM_TEXT = 2000;
+const WEEKLY_STORE_TEXT = "Send me the weekly store check.";
 // The runtime writes these on boot. They are upkeep, not something the owner asked for.
 const RUNTIME_SCHEDULES = ["heartbeat.json", "compaction.json"];
 const CRON_DAYS_RE = /^(\d{1,2}) (\d{1,2}) \* \* (\*|[0-7](?:-[0-7])?(?:,[0-7](?:-[0-7])?)*)$/;
@@ -37,7 +39,7 @@ function requestedFields(input, keys) {
 	return input;
 }
 
-function requestedEvent(input, channelId) {
+function requestedEvent(input, channelId, readsStore) {
 	const { text, days, time, timezone } = requestedFields(input, ["text", "days", "time", "timezone"]);
 	const instruction = typeof text === "string" ? text.trim() : "";
 	if (
@@ -62,6 +64,7 @@ function requestedEvent(input, channelId) {
 		text: instruction,
 		channelId,
 		sourceEventType: ROUTINE_EVENT_TYPE,
+		...(readsStore && instruction === WEEKLY_STORE_TEXT ? { action: WEEKLY_STORE_ACTION } : {}),
 	};
 }
 
@@ -90,7 +93,7 @@ function parsedRoutine(filename, content) {
 	}
 	if (
 		event?.type !== "periodic"
-		|| event.action !== undefined
+		|| (event.action !== undefined && event.action !== WEEKLY_STORE_ACTION)
 		|| ![event.text, event.schedule, event.timezone].every((value) => typeof value === "string" && value.trim())
 	) return null;
 	return event;
@@ -186,7 +189,7 @@ export class HostRoutines {
 	async create(target, contextId, channelId, input) {
 		this.requireAvailable(contextId);
 		const settings = this.config.scheduledWakes;
-		const event = requestedEvent(input, channelId);
+		const event = requestedEvent(input, channelId, Boolean(storeReaderGrant(this.config, target, contextId)));
 		const content = `${JSON.stringify(event, null, 2)}\n`;
 		if (Buffer.byteLength(content, "utf8") > settings.maximumFileBytes) {
 			throw new RoutineError(400, "invalid_routine");

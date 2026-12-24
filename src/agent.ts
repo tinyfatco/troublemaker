@@ -16,7 +16,7 @@ import { randomUUID } from "crypto";
 import { existsSync, readFileSync, renameSync, statSync, writeFileSync } from "fs";
 import { copyFile, mkdir, writeFile } from "fs/promises";
 import { join } from "path";
-import type { MomContext, RunResult } from "./adapters/types.js";
+import type { MomContext, MomEvent, RunResult } from "./adapters/types.js";
 import { MomSettingsManager } from "./context.js";
 import { playCompactionCue } from "./compaction-cue.js";
 import { stampRunId } from "./session-run-id.js";
@@ -146,6 +146,10 @@ export interface AgentRunner {
 	compact(instructions?: string): Promise<CompactResult>;
 	/** Clear context entirely — archive and start fresh */
 	clear(): Promise<{ messagesCleared: number; quarantined?: string }>;
+	/** One reply from the current model, without tools, history or anything saved. */
+	completeText(systemPrompt: string, text: string, signal: AbortSignal): Promise<string>;
+	/** Save a message that code wrote as the agent's reply to one event. */
+	appendReply(event: MomEvent, text: string): Promise<void>;
 	/** Called on every substantive event (tool call, LLM token, etc.) during a run */
 	onActivity?: () => void;
 }
@@ -1569,6 +1573,49 @@ async function createRunner(
 				messagesAfter: compactedMessages.length,
 				tokensBefore: result.tokensBefore,
 			};
+		},
+
+		async completeText(systemPrompt: string, text: string, signal: AbortSignal): Promise<string> {
+			const currentModel = resolveModelWithAuth(workspaceDir, modelRegistry);
+			// Claude Code resumes the agent's own session, so it cannot answer apart from it.
+			if (isClaudeCliProvider(currentModel.provider)) throw new Error("claude-cli has no separate replies");
+			const apiKey = await resolveApiKey(modelRegistry, currentModel.provider);
+			const stream = await streamFn(currentModel, {
+				systemPrompt,
+				messages: [{ role: "user", content: text, timestamp: Date.now() }],
+			}, { apiKey, signal });
+			const reply = await stream.result();
+			if (reply.stopReason !== "stop") throw new Error(reply.errorMessage || `model stopped: ${reply.stopReason}`);
+			return reply.content.map((block) => block.type === "text" ? block.text : "").join("");
+		},
+
+		async appendReply(event: MomEvent, text: string): Promise<void> {
+			await mkdir(awarenessDir, { recursive: true });
+			const { api, provider, id } = resolveModelWithAuth(workspaceDir, modelRegistry);
+			const sm = getSessionManager();
+			const timestamp = Date.now();
+			sm.appendMessage({
+				role: "user",
+				content: [{ type: "text", text: `[${new Date(timestamp).toISOString()}] [${event.channel}] [user]: ${event.text}` }],
+				timestamp,
+			});
+			sm.appendMessage({
+				role: "assistant",
+				content: [{ type: "text", text }],
+				api,
+				provider,
+				model: id,
+				usage: {
+					input: 0,
+					output: 0,
+					cacheRead: 0,
+					cacheWrite: 0,
+					totalTokens: 0,
+					cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+				},
+				stopReason: "stop",
+				timestamp,
+			});
 		},
 
 		get onActivity(): (() => void) | undefined { return onActivity; },
