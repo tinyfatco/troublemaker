@@ -248,6 +248,7 @@ export function adoptAccountSchedules(state) {
 	const settings = state.config.scheduledWakes;
 	if (settings.mode !== "host" || !settings.webAppAccounts) return;
 	const adopted = new Set();
+	const owners = new Map();
 	for (const [index, binding] of state.config.webApp.accountBindings.entries()) {
 		try {
 			const configured = binding.principalPhone
@@ -255,7 +256,11 @@ export function adoptAccountSchedules(state) {
 				: selectPrincipalProject(state.config, binding).principal.projects;
 			for (const slug of configured.length > 0 ? configured.map((project) => project.slug) : ["intake"]) {
 				const { principal, project } = selectPrincipalProject(state.config, binding, slug);
-				adopted.add(resolveRoute(state, binding, principal, project).contextId);
+				const { contextId } = resolveRoute(state, binding, principal, project);
+				adopted.add(contextId);
+				if (binding.role === "owner") {
+					owners.set(contextId, (owners.get(contextId) ?? new Set()).add(binding.subject));
+				}
 			}
 		} catch (error) {
 			console.error(
@@ -266,6 +271,7 @@ export function adoptAccountSchedules(state) {
 	}
 	for (const contextId of settings.contextIds) adopted.delete(contextId);
 	settings.accountContextIds = adopted;
+	settings.accountOwners = owners;
 	settings.contextIds = [...settings.contextIds, ...adopted];
 }
 

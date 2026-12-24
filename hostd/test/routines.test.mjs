@@ -10,6 +10,7 @@ import { MAXIMUM_ROUTINES, ScheduledWakeManager } from "../src/scheduled-wakes.m
 import { HostStore } from "../src/store.mjs";
 import { createWebAppAssertionHeaders } from "../src/web-app-auth.mjs";
 import { adoptAccountSchedules, createWebAppServer } from "../src/web-app-server.mjs";
+import { WeeklyNotices } from "../src/weekly-notices.mjs";
 
 const SECRET = "example-web-app-secret-at-least-32-bytes";
 const ACCOUNTS = [
@@ -252,6 +253,101 @@ test("the weekly store check is marked for code only when the agent reads a stor
 		const listed = (await subject.request("routines")).body.routines;
 		assert.deepEqual(listed.find(({ id }) => id === weekly.body.routine.id), weekly.body.routine);
 	} finally {
+		await subject.close();
+	}
+});
+
+test("the website hears once per weekly run that it is ready or failed, and nothing else", async () => {
+	const subject = await fixture();
+	const { config, store, contextId } = subject;
+	const HOUR = 60 * 60 * 1000;
+	let nowMs = Date.now();
+	let status = 200;
+	const sent = [];
+	const notices = () => new WeeklyNotices(subject.state, {
+		clock: () => nowMs,
+		fetch: async (url, init) => {
+			sent.push({ url, authorization: init.headers.authorization, ...JSON.parse(init.body) });
+			return new Response("{}", { status });
+		},
+	});
+	const run = (letter, state, { action = "weekly_store", context = contextId, target = "scout", at = nowMs } = {}) => {
+		const id = `scheduled:${letter.repeat(64)}`;
+		store.upsertEvent({
+			id,
+			source: "scheduled-prompt",
+			providerMessageId: id,
+			providerThreadId: "attention:weekly.json",
+			principalHash: "synthetic-principal",
+			targetId: target,
+			contextId: context,
+			payload: { event: { action } },
+		});
+		store.database.prepare("UPDATE events SET status = ?, updated_at = ? WHERE id = ?")
+			.run(state, new Date(at).toISOString(), id);
+		return id;
+	};
+	const logged = console.error;
+	console.error = () => {};
+	try {
+		config.storeReader = { grantsByContextId: new Map([[contextId, { targetId: "scout", storeId: "example" }]]) };
+		run("0", "completed");
+		await notices().tick();
+		assert.equal(sent.length, 0, "off unless configured");
+		store.database.prepare("DELETE FROM events").run();
+		config.webApp.weeklyNotices = { url: "https://example.com/weekly", token: "synthetic-token" };
+
+		run("1", "completed", { action: "noop" });
+		run("2", "failed");
+		run("3", "running");
+		run("4", "completed", { at: nowMs - 13 * HOUR });
+		run("5", "completed", { context: config.scheduledWakes.contextIds[1], target: "ranger" });
+		await notices().tick();
+		assert.equal(sent.length, 0, "other work, unfinished runs, old runs and agents without a store");
+
+		run("6", "failed");
+		await notices().tick();
+		assert.equal(sent.length, 0, "a run Hostd will try again is not announced yet");
+		const ready = run("6", "completed");
+		status = 503;
+		await notices().tick();
+		await notices().tick();
+		assert.equal(sent.length, 1, "a failed call waits before the next try");
+		status = 200;
+		nowMs += 60_000;
+		await notices().tick();
+		await notices().tick();
+		assert.equal(sent.length, 2);
+		assert.deepEqual(sent[1], {
+			url: "https://example.com/weekly",
+			authorization: "Bearer synthetic-token",
+			id: ready,
+			subject: ACCOUNTS[0].subject,
+			status: "ready",
+		}, "only the owner, not the viewer");
+		assert.deepEqual(sent[0], sent[1]);
+
+		run("7", "completed");
+		await notices().tick();
+		assert.equal(sent.length, 2, "one email a day per owner");
+		for (const [letter, state] of [["8", "dead"], ["9", "uncertain"]]) {
+			nowMs += 21 * HOUR;
+			const id = run(letter, state);
+			await notices().tick();
+			assert.deepEqual([sent.at(-1).id, sent.at(-1).status], [id, "failed"]);
+		}
+		assert.equal(sent.length, 4);
+
+		nowMs += 21 * HOUR;
+		run("a", "completed");
+		status = 503;
+		await notices().tick();
+		nowMs += 13 * HOUR;
+		status = 200;
+		await notices().tick();
+		assert.equal(sent.length, 5, "gives up after twelve hours");
+	} finally {
+		console.error = logged;
 		await subject.close();
 	}
 });

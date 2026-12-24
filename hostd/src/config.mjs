@@ -1329,7 +1329,19 @@ function webAppConfig(raw, environment) {
 		}
 		accountAgents.add(accountAgent);
 	}
+	let weeklyNotices;
+	if (webApp.weeklyNotices !== undefined) {
+		const notices = object(webApp.weeklyNotices, "webApp.weeklyNotices");
+		const token = envSecret(notices.tokenEnv, "webApp.weeklyNotices.tokenEnv", environment);
+		if (Buffer.byteLength(token, "utf8") < 32) {
+			throw new Error("webApp.weeklyNotices.tokenEnv must contain at least 32 bytes");
+		}
+		const url = httpUrl(notices.url, "webApp.weeklyNotices.url");
+		if (!url.startsWith("https:")) throw new Error("webApp.weeklyNotices.url must use https");
+		weeklyNotices = { url, token };
+	}
 	return {
+		...(weeklyNotices ? { weeklyNotices } : {}),
 		host: listenerHost,
 		port: integer(webApp.port, 3120, "webApp.port", 1024, 65535),
 		assertionSecret,
@@ -2076,6 +2088,9 @@ export async function loadConfig(path, environment = process.env) {
 	}
 	if (scheduledWakes.webAppAccounts && !webApp) {
 		throw new Error("scheduledWakes.webAppAccounts requires webApp");
+	}
+	if (webApp?.weeklyNotices && (scheduledWakes.mode !== "host" || !scheduledWakes.webAppAccounts)) {
+		throw new Error("webApp.weeklyNotices requires scheduledWakes.webAppAccounts in host mode");
 	}
 	if (webApp) {
 		const configuredEmails = new Set(configuredPrincipals.map((principal) => principal.email));

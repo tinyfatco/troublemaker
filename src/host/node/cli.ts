@@ -25,7 +25,7 @@ import { ZulipWebhookAdapter } from "../../adapters/zulip-webhook.js";
 import { PhoneMessagingWebhookAdapter } from "../../adapters/phone-messaging-webhook.js";
 import { ScheduledPromptWebhookIngress } from "../../adapters/scheduled-prompt-webhook.js";
 import { readWeeklyCheck } from "../../tools/store-reader.js";
-import { weeklyMessage } from "../../weekly-store-message.js";
+import { deliverWeeklyMessage } from "../../weekly-store-message.js";
 import { FormWebhookAdapter } from "../../adapters/form-webhook.js";
 import { dispatchPathForAdapter, indexAdaptersByIdentity } from "./adapter-route-identity.js";
 import { handleRealtimeVoiceUpgrade } from "../../adapters/realtime-voice.js";
@@ -1607,10 +1607,12 @@ async function runWeeklyStoreCheck(event: MomEvent): Promise<void> {
 	if (!adapter) throw new Error("weekly store check needs the web adapter");
 	await withGlobalRunSlot("weekly-store-check", async () => {
 		const { runner } = await getAwareness(event.channel, adapter, adapter.formatInstructions);
-		const message = await weeklyMessage(await readWeeklyCheck(), runner.completeText, {
-			onSkipped: (reason) => log.logWarning("Weekly store check sent without a suggestion", reason),
-		});
-		await runner.appendReply(event, message);
+		await deliverWeeklyMessage(
+			await readWeeklyCheck(),
+			runner.completeText,
+			async (message) => { await runner.appendReply(event, message); },
+			{ onSkipped: (reason) => log.logWarning("Weekly store check sent without a suggestion", reason) },
+		);
 	});
 }
 

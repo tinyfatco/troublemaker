@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createStoreReaderToolDefinitions, readWeeklyCheck } from "../src/tools/store-reader.js";
-import { acceptedSuggestion, weeklyFigures, weeklyMessage } from "../src/weekly-store-message.js";
+import { acceptedSuggestion, deliverWeeklyMessage, weeklyFigures, weeklyMessage } from "../src/weekly-store-message.js";
 
 assert.deepEqual(createStoreReaderToolDefinitions({}), [], "tools stay hidden without a Hostd grant");
 
@@ -193,6 +193,15 @@ assert.deepEqual(skipped, ["no model", "the reply broke the rules", "the model t
 for (const calm of [quiet, nothing]) {
 	assert.equal(await weeklyMessage(calm, async () => assert.fail("no suggestion is asked for")), weeklyFigures(calm));
 }
+
+// The owner still gets the message when nothing was read, but the run counts as failed.
+const saved: string[] = [];
+const save = async (message: string) => { saved.push(message); };
+const noSuggestion = async () => assert.fail("no suggestion is asked for");
+await assert.rejects(deliverWeeklyMessage(nothing, noSuggestion, save), /neither sales nor stock could be read/);
+await deliverWeeklyMessage(noSales, noSuggestion, save);
+await deliverWeeklyMessage(noStock, noSuggestion, save);
+assert.deepEqual(saved, [nothing, noSales, noStock].map(weeklyFigures));
 
 const proposalTools = createStoreReaderToolDefinitions({
 	baseUrl: "http://host.example:3099",

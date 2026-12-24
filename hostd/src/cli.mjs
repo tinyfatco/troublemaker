@@ -26,6 +26,7 @@ import { EventScheduler } from "./scheduler.mjs";
 import { ScheduledWakeManager } from "./scheduled-wakes.mjs";
 import { LoopGateway } from "./loop.mjs";
 import { createHostServer } from "./server.mjs";
+import { WeeklyNotices } from "./weekly-notices.mjs";
 import { HostSites } from "./sites.mjs";
 import { HostStore } from "./store.mjs";
 import { WebChatGateway } from "./web-chat.mjs";
@@ -306,6 +307,7 @@ async function serve(configPath) {
 	const initialScheduledWake = await state.scheduledWakes.tick();
 	if (initialScheduledWake.materialized > 0) state.scheduler.pump();
 
+	const weeklyNotices = new WeeklyNotices(state);
 	let stopped = false;
 	let pollTimer;
 	let schedulerTimer;
@@ -371,6 +373,11 @@ async function serve(configPath) {
 					await state.scheduler.tick();
 				} catch (error) {
 					console.error("troublemaker-hostd: scheduler tick failed:", error);
+				}
+				try {
+					await weeklyNotices.tick();
+				} catch (error) {
+					console.error("troublemaker-hostd: weekly notice tick failed:", error);
 				}
 			})(),
 			state.config.scheduler.tickSeconds * 1000,
