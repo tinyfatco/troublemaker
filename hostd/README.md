@@ -1013,6 +1013,13 @@ could read neither sales nor stock, and Hostd will not retry it. Each
 owner gets at most one notice per agent in 20 hours. A failed call is retried for
 12 hours, so the website must treat a repeated `id` and `subject` as one email.
 
+`node hostd/src/weekly-problems.mjs <state.sqlite>` lists weekly store checks that
+ended `uncertain` or `dead`, or are `stuck` (unfinished an hour after they were
+received), and notices that are `unsent` after an hour or that Hostd `gave_up` on.
+It opens the database read-only and prints one `kind id status` line each, with no
+owner, store or error text. It lists a problem every time it runs, so whatever
+sends the alert must remember what it already reported.
+
 For contexts Hostd owns, the web app session reports `capabilities.routines` and
 the gateway serves `GET /v1/app/routines`, `POST /v1/app/routines/create` with
 `{text, days, time, timezone}` and `POST /v1/app/routines/delete` with `{id}`.

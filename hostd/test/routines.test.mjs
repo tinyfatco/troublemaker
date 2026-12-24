@@ -11,6 +11,7 @@ import { HostStore } from "../src/store.mjs";
 import { createWebAppAssertionHeaders } from "../src/web-app-auth.mjs";
 import { adoptAccountSchedules, createWebAppServer } from "../src/web-app-server.mjs";
 import { WeeklyNotices } from "../src/weekly-notices.mjs";
+import { weeklyProblems } from "../src/weekly-problems.mjs";
 
 const SECRET = "example-web-app-secret-at-least-32-bytes";
 const ACCOUNTS = [
@@ -348,6 +349,64 @@ test("the website hears once per weekly run that it is ready or failed, and noth
 		assert.equal(sent.length, 5, "gives up after twelve hours");
 	} finally {
 		console.error = logged;
+		await subject.close();
+	}
+});
+
+test("weekly problems list broken and stuck runs and undelivered notices by ID and status only", async () => {
+	const subject = await fixture();
+	const { store, contextId } = subject;
+	const nowMs = Date.now();
+	const ago = (hours) => new Date(nowMs - hours * 60 * 60 * 1000).toISOString();
+	const run = (letter, status, { action = "weekly_store", hours = 0 } = {}) => {
+		const id = `scheduled:${letter.repeat(64).slice(0, 64)}`;
+		store.upsertEvent({
+			id,
+			source: "scheduled-prompt",
+			providerMessageId: id,
+			providerThreadId: "attention:weekly.json",
+			principalHash: "synthetic-principal",
+			targetId: "scout",
+			contextId,
+			payload: { event: { action } },
+		});
+		store.database.prepare("UPDATE events SET status = ?, received_at = ?, last_error = 'private detail' WHERE id = ?")
+			.run(status, ago(hours), id);
+		return id;
+	};
+	const notice = (eventId, hours, owner = "owner-a") => store.addWeeklyNotice({
+		eventId, subject: owner, contextId: `${contextId}-${eventId}`, outcome: "ready", createdAt: ago(hours), noneSince: ago(0),
+	});
+	try {
+		run("0", "dead", { action: "noop" });
+		run("1", "running", { action: "noop", hours: 2 });
+		const unfinished = ["queued", "failed", "leased", "accepted", "running"];
+		const stuck = unfinished.map((status, index) => run("abcde"[index], status, { hours: 1 }));
+		unfinished.forEach((status, index) => run(`f${index}`, status, { hours: 0.9 }));
+		const uncertain = run("2", "uncertain");
+		const dead = run("3", "dead");
+		const [gaveUp, unsent, recent, sent] = ["4", "5", "6", "7"].map((letter) => run(letter, "completed", { hours: 13 }));
+		notice(gaveUp, 13);
+		notice(unsent, 2);
+		notice(unsent, 2, "owner-b");
+		notice(recent, 0.5);
+		notice(sent, 13);
+		store.finishWeeklyNotice(sent, "owner-a", ago(12));
+		const problems = weeklyProblems(store.database, nowMs);
+		assert.deepEqual(new Set(problems.map((problem) => Object.values(problem).join(" "))), new Set([
+			`run ${uncertain} uncertain`,
+			`run ${dead} dead`,
+			...stuck.map((id) => `run ${id} stuck`),
+			`notice ${gaveUp} gave_up`,
+			`notice ${unsent} unsent`,
+		]));
+		assert.equal(problems.length, 9, "one line per run, even with two owners");
+		store.database.prepare("UPDATE events SET status = 'dead' WHERE id = ?").run(stuck[0]);
+		assert.deepEqual(
+			weeklyProblems(store.database, nowMs).filter(({ id }) => id === stuck[0]),
+			[{ kind: "run", id: stuck[0], status: "dead" }],
+		);
+	} finally {
 		await subject.close();
 	}
 });
