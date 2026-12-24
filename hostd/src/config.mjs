@@ -425,12 +425,37 @@ function openAiConfig(raw, environment) {
 	if (limits.maximumConcurrentGlobal < limits.maximumConcurrentPerContext) {
 		throw new Error("openAi.maximumConcurrentGlobal must cover one context limit");
 	}
+	// By default a crew of three can reply together and one customer always
+	// leaves a slot for somebody else.
+	limits.maximumConcurrentPerCustomer = integer(
+		openAi.maximumConcurrentPerCustomer,
+		Math.max(
+			limits.maximumConcurrentPerContext,
+			Math.min(3, limits.maximumConcurrentGlobal - 1),
+		),
+		"openAi.maximumConcurrentPerCustomer",
+		1,
+		1000,
+	);
+	if (
+		limits.maximumConcurrentPerCustomer < limits.maximumConcurrentPerContext
+		|| limits.maximumConcurrentPerCustomer > limits.maximumConcurrentGlobal
+	) {
+		throw new Error("openAi.maximumConcurrentPerCustomer must be between the context and global limits");
+	}
 	return {
 		apiKey: envSecret(openAi.apiKeyEnv, "openAi.apiKeyEnv", environment),
 		scope: { mode: scopeMode, contextIds },
 		defaultModel,
 		contextModels,
 		...limits,
+		slotWaitSeconds: integer(
+			openAi.slotWaitSeconds,
+			120,
+			"openAi.slotWaitSeconds",
+			1,
+			300,
+		),
 		requestTimeoutMs: integer(
 			openAi.requestTimeoutMs,
 			600_000,

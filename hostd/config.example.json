@@ -100,7 +100,9 @@
     "monthlySpendCapCents": 2500,
     "maximumOutputTokens": 32768,
     "maximumConcurrentPerContext": 1,
-    "maximumConcurrentGlobal": 6
+    "maximumConcurrentPerCustomer": 3,
+    "maximumConcurrentGlobal": 6,
+    "slotWaitSeconds": 120
   },
   "rocketChat": {
     "url": "http://127.0.0.1:3100",

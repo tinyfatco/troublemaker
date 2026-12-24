@@ -1686,7 +1686,9 @@ export class HostStore {
 		reservedMicrodollars,
 		monthlySpendCapCents,
 		maximumConcurrentPerContext,
+		maximumConcurrentPerCustomer,
 		maximumConcurrentGlobal,
+		recordBusy = true,
 	}) {
 		const capMicrodollars = monthlySpendCapCents * 10_000;
 		this.database.exec("BEGIN IMMEDIATE");
@@ -1699,10 +1701,15 @@ export class HostStore {
 			`).run(observedAt, observedAt);
 			const active = this.database.prepare(`
 				SELECT COUNT(*) AS globalCount,
-					COALESCE(SUM(CASE WHEN context_id = ? THEN 1 ELSE 0 END), 0) AS contextCount
+					COALESCE(SUM(CASE WHEN context_id = ? THEN 1 ELSE 0 END), 0) AS contextCount,
+					COALESCE(SUM(CASE WHEN context_id = ? OR context_id IN (
+						SELECT context_id FROM routes WHERE principal_hash IN (
+							SELECT principal_hash FROM routes WHERE context_id = ?
+						)
+					) THEN 1 ELSE 0 END), 0) AS customerCount
 				FROM openai_requests
 				WHERE status = 'reserved' AND expires_at > ?
-			`).get(contextId, observedAt);
+			`).get(contextId, contextId, contextId, observedAt);
 			const committed = this.database.prepare(`
 				SELECT COALESCE(SUM(
 					CASE
@@ -1715,13 +1722,17 @@ export class HostStore {
 			`).get(monthStartedAt).microdollars;
 			let rejection;
 			if (active.contextCount >= maximumConcurrentPerContext) {
-				rejection = { code: "openai_context_concurrency_limited", retryAfterSeconds: 1 };
+				rejection = { code: "openai_context_concurrency_limited", busy: true, retryAfterSeconds: 1 };
+			} else if (active.customerCount >= maximumConcurrentPerCustomer) {
+				rejection = { code: "openai_customer_concurrency_limited", busy: true, retryAfterSeconds: 1 };
 			} else if (active.globalCount >= maximumConcurrentGlobal) {
-				rejection = { code: "openai_global_concurrency_limited", retryAfterSeconds: 1 };
+				rejection = { code: "openai_global_concurrency_limited", busy: true, retryAfterSeconds: 1 };
 			} else if (committed + reservedMicrodollars > capMicrodollars) {
 				rejection = { code: "openai_monthly_spend_cap_exhausted" };
 			}
-			if (rejection) {
+			if (rejection?.busy && !recordBusy) {
+				// Still waiting for a slot; only the final outcome is recorded.
+			} else if (rejection) {
 				this.database.prepare(`
 					INSERT INTO openai_requests(
 						id, target_id, context_id, model, month_started_at, status,

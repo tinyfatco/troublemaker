@@ -194,7 +194,9 @@ test("loads a signed Gmail contact relay with a control-plane-owned project", as
 		monthlySpendCapCents: 2500,
 		maximumOutputTokens: 32768,
 		maximumConcurrentPerContext: 1,
+		maximumConcurrentPerCustomer: 3,
 		maximumConcurrentGlobal: 6,
+		slotWaitSeconds: 120,
 		requestTimeoutMs: 600_000,
 		maximumRequestBytes: 16 * 1024 * 1024,
 	});

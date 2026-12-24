@@ -19,6 +19,7 @@ import { join } from "path";
 import type { MomContext, RunResult } from "./adapters/types.js";
 import { MomSettingsManager } from "./context.js";
 import { playCompactionCue } from "./compaction-cue.js";
+import { replySlotErrorText } from "./reply-slot-error.js";
 import { stampRunId } from "./session-run-id.js";
 import { formatDeliveryContext } from "./delivery-context.js";
 import { formatHostRelationshipSystemContext } from "./host-relationship-scope.js";
@@ -989,6 +990,8 @@ async function createRunner(
 	};
 
 	const formatUserVisibleError = (message: string): string => {
+		const busy = replySlotErrorText(message);
+		if (busy) return busy;
 		const normalized = message.replace(/\s+/g, " ").trim();
 		const redacted = normalized
 			.replace(/Bearer\s+[A-Za-z0-9._~+/=-]+/g, "Bearer [redacted]")
