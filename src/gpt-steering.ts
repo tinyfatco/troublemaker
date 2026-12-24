@@ -29,6 +29,11 @@ const PLANNING_ONLY_PROMISE_RE =
 const PLANNING_ONLY_COMPLETION_RE =
 	/\b(?:done|finished|implemented|updated|fixed|changed|ran|verified|found|here(?:'s| is) what|blocked by|the blocker is)\b/i;
 
+/** Ends by asking the user for information, e.g. "I can do that. What size is it?" The agent has to wait for the answer. */
+const ENDS_WITH_QUESTION_RE = /\b(?:what|which|who|when|where|how)\b[^.?!]*\?\W*$/i;
+/** The same kind of request without a question word, e.g. "Could you send me the dimensions?" */
+const ENDS_WITH_REQUEST_RE = /\b(?:can|could) you (?:please )?(?:tell|send|share|give)\b[^.?!]*\?\W*$/i;
+
 /** Short approval phrases (multi-language, from OpenClaw) */
 const ACK_EXECUTION_NORMALIZED_SET = new Set([
 	"ok", "okay", "ok do it", "okay do it", "do it", "go ahead",
@@ -86,6 +91,7 @@ export function detectPlanningOnlyTurn(
 	if (text.includes("```")) return null;
 	if (!PLANNING_ONLY_PROMISE_RE.test(text)) return null;
 	if (PLANNING_ONLY_COMPLETION_RE.test(text)) return null;
+	if (ENDS_WITH_QUESTION_RE.test(text) || ENDS_WITH_REQUEST_RE.test(text)) return null;
 
 	return PLANNING_ONLY_RETRY_INSTRUCTION;
 }
