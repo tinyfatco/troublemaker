@@ -10,6 +10,7 @@ import {
 import { bearerMatches, contextCapability } from "./security.mjs";
 import { HostServiceMailbox, ServiceMailboxError } from "./service-mailbox.mjs";
 import { HostSites, HostSitesError } from "./sites.mjs";
+import { HostStoreReader, StoreReaderError } from "./store-reader.mjs";
 import { WorkersAiError } from "./workers-ai.mjs";
 
 async function readJson(request, maximumBytes = 2 * 1024 * 1024) {
@@ -109,6 +110,7 @@ export function createHostServer({
 	phoneGateway,
 	loopGateway,
 	serviceMailboxGateway,
+	storeReaderGateway,
 	sitesGateway,
 	workersAiGateway,
 	openAiGateway,
@@ -121,6 +123,7 @@ export function createHostServer({
 		: null;
 	const serviceMailbox = serviceMailboxGateway
 		|| (config.serviceMailbox ? new HostServiceMailbox(config) : null);
+	const storeReader = storeReaderGateway || (config.storeReader ? new HostStoreReader(config) : null);
 	const sites = sitesGateway || (config.sites ? new HostSites({ config, store, routingKey }) : null);
 	return createServer(async (request, response) => {
 		const url = new URL(request.url || "/", `http://${request.headers.host || "localhost"}`);
@@ -448,6 +451,28 @@ export function createHostServer({
 				json(response, 200, url.pathname === "/v1/service-mailbox/list"
 					? await serviceMailbox.list(target, contextId, body)
 					: await serviceMailbox.read(target, contextId, body));
+				return;
+			}
+			const storeRead = request.method === "POST"
+				&& /^\/v1\/store\/(sales|stock|products)$/.exec(url.pathname)?.[1];
+			if (storeRead) {
+				if (!storeReader) {
+					json(response, 503, { error: "store_unavailable" });
+					return;
+				}
+				if (!String(request.headers["content-type"] || "").toLowerCase().startsWith("application/json")) {
+					json(response, 415, { error: "json_required" });
+					return;
+				}
+				const body = await readJson(request, 32 * 1024);
+				const contextId = typeof body.context_id === "string" ? body.context_id : "";
+				const target = authenticateContext(request, config, contextId, "store-reader");
+				if (!target) {
+					json(response, 401, { error: "unauthorized" });
+					return;
+				}
+				if (denyNonPhoneDuringMcpInstruction(store, mcp, contextId, response)) return;
+				json(response, 200, await storeReader[storeRead](target, contextId, body));
 				return;
 			}
 			if (request.method === "POST" && ["/v1/sites/create", "/v1/sites/deploy"].includes(url.pathname)) {
@@ -878,6 +903,10 @@ export function createHostServer({
 				return;
 			}
 			if (error instanceof GmailToolError) {
+				json(response, error.status, { error: error.code });
+				return;
+			}
+			if (error instanceof StoreReaderError) {
 				json(response, error.status, { error: error.code });
 				return;
 			}

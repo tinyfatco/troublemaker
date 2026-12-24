@@ -122,6 +122,24 @@ export function serviceMailboxRuntimeEnvironment(config, target, contextId) {
 	};
 }
 
+function storeReaderGrant(config, target, contextId) {
+	const grant = config.storeReader?.grantsByContextId.get(contextId);
+	return grant?.targetId === target.id ? grant : undefined;
+}
+
+export function storeReaderRuntimeVersionSuffix(config, target, contextId) {
+	return storeReaderGrant(config, target, contextId) ? ":store-reader-v1" : "";
+}
+
+/** The container gets a capability for Hostd's read routes, never a store key or address. */
+export function storeReaderRuntimeEnvironment(config, target, contextId) {
+	if (!storeReaderGrant(config, target, contextId)) return {};
+	return {
+		MOM_STORE_READER_URL: `http://${target.hostGateway}:${config.server.port}`,
+		MOM_STORE_READER_TOKEN: contextCapability(target.outboundToken, "store-reader", contextId),
+	};
+}
+
 /** Derive one context workspace without accepting path input from schedule files. */
 export function contextWorkspacePath(target, contextId) {
 	const contextDirectory = resolve(
@@ -1404,7 +1422,7 @@ export class RuntimeManager {
 			await initializeComputerControlState(target, contextId);
 			await initializeComputerUseSettings(workspace, target);
 		}
-		const expectedRuntimeVersion = `${scheduledWakeRuntimeVersion(this.config, target, contextId)}${siteFactory ? ":sites-custody-v1" : ""}${this.config.webApp ? ":web-app-v2" : ""}${agentIdentityRuntimeVersionSuffix(target)}${computerRuntimeVersionSuffix(target)}${serviceMailboxRuntimeVersionSuffix(this.config, target, contextId)}${mcpRuntimeVersionSuffix(this.config, this.store, contextId)}${runtimeModelVersionSuffix(runtimeModel)}`;
+		const expectedRuntimeVersion = `${scheduledWakeRuntimeVersion(this.config, target, contextId)}${siteFactory ? ":sites-custody-v1" : ""}${this.config.webApp ? ":web-app-v2" : ""}${agentIdentityRuntimeVersionSuffix(target)}${computerRuntimeVersionSuffix(target)}${serviceMailboxRuntimeVersionSuffix(this.config, target, contextId)}${storeReaderRuntimeVersionSuffix(this.config, target, contextId)}${mcpRuntimeVersionSuffix(this.config, this.store, contextId)}${runtimeModelVersionSuffix(runtimeModel)}`;
 
 		let inspect = await run(
 			target.engine,
@@ -1468,6 +1486,7 @@ export class RuntimeManager {
 				TROUBLEMAKER_HOSTD_URL: `http://${target.hostGateway}:${this.config.server.port}`,
 				TROUBLEMAKER_CONTEXT_ID: contextId,
 				...serviceMailboxRuntimeEnvironment(this.config, target, contextId),
+				...storeReaderRuntimeEnvironment(this.config, target, contextId),
 				...(this.config.mcp ? {
 					MOM_MCP_CONTROL_TOKEN: contextCapability(target.outboundToken, "mcp-control", contextId),
 					MOM_MCP_OUTBOUND_TOKEN: contextCapability(target.outboundToken, "mcp-outbound", contextId),
@@ -1713,7 +1732,7 @@ export class RuntimeManager {
 				target,
 				context.id,
 			);
-			const expected = `${scheduledWakeRuntimeVersion(this.config, target, context.id)}${siteFactory ? ":sites-custody-v1" : ""}${this.config.webApp ? ":web-app-v2" : ""}${agentIdentityRuntimeVersionSuffix(target)}${computerRuntimeVersionSuffix(target)}${serviceMailboxRuntimeVersionSuffix(this.config, target, context.id)}${mcpRuntimeVersionSuffix(this.config, this.store, context.id)}${runtimeModelVersionSuffix(runtimeModel)}`;
+			const expected = `${scheduledWakeRuntimeVersion(this.config, target, context.id)}${siteFactory ? ":sites-custody-v1" : ""}${this.config.webApp ? ":web-app-v2" : ""}${agentIdentityRuntimeVersionSuffix(target)}${computerRuntimeVersionSuffix(target)}${serviceMailboxRuntimeVersionSuffix(this.config, target, context.id)}${storeReaderRuntimeVersionSuffix(this.config, target, context.id)}${mcpRuntimeVersionSuffix(this.config, this.store, context.id)}${runtimeModelVersionSuffix(runtimeModel)}`;
 			const wasHostOwned = context.runtimeVersion?.includes(":scheduled-host-v1") === true;
 			if (context.runtimeVersion === expected || (!hostOwned && !wasHostOwned)) continue;
 			await this.stopOciContext(target, { ...context, contextId: context.id });

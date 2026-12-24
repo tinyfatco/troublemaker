@@ -58,6 +58,7 @@ import { detectPlanningOnlyTurn, resolveAckFastPath } from "./gpt-steering.js";
 import hostGmailExtension from "./extensions/host-gmail.js";
 import hostMcpConnectionsExtension from "./extensions/host-mcp-connections.js";
 import hostServiceMailboxExtension from "./extensions/host-service-mailbox.js";
+import hostStoreReaderExtension from "./extensions/host-store-reader.js";
 import hostSitesExtension from "./extensions/host-sites.js";
 import tinyfatDomainsExtension from "./extensions/tinyfat-domains.js";
 import {
@@ -495,6 +496,7 @@ async function createRunner(
 			hostMcpConnectionsExtension,
 			hostServiceMailboxExtension,
 			hostSitesExtension,
+			hostStoreReaderExtension,
 			tinyfatDomainsExtension,
 		],
 		extensionsOverride: (base) => {

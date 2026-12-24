@@ -1170,6 +1170,74 @@ function serviceMailboxConfig(raw, environment) {
 	};
 }
 
+function storeReaderConfig(raw, environment) {
+	if (raw === undefined) return undefined;
+	const reader = object(raw, "storeReader");
+	const apiVersion = text(reader.apiVersion, "storeReader.apiVersion");
+	if (!/^20\d{2}-(?:01|04|07|10)$/.test(apiVersion)) {
+		throw new Error("storeReader.apiVersion must be a dated stable version such as 2026-10");
+	}
+	for (const key of ["stores", "grants"]) {
+		if (!Array.isArray(reader[key]) || reader[key].length === 0 || reader[key].length > 256) {
+			throw new Error(`storeReader.${key} must contain between 1 and 256 entries`);
+		}
+	}
+	const stores = reader.stores.map((candidate, index) => {
+		const label = `storeReader.stores[${index}]`;
+		const store = object(candidate, label);
+		const id = text(store.id, `${label}.id`);
+		if (!/^[a-z0-9][a-z0-9_-]{0,63}$/i.test(id)) throw new Error(`${label}.id contains unsupported characters`);
+		const shopDomain = text(store.shopDomain, `${label}.shopDomain`);
+		if (!/^[a-z0-9][a-z0-9-]{0,62}\.myshopify\.com$/.test(shopDomain)) {
+			throw new Error(`${label}.shopDomain must be an exact myshopify.com hostname`);
+		}
+		if (store.includeTestOrders !== undefined && typeof store.includeTestOrders !== "boolean") {
+			throw new Error(`${label}.includeTestOrders must be true or false`);
+		}
+		return {
+			id,
+			shopDomain,
+			clientId: envSecret(store.clientIdEnv, `${label}.clientIdEnv`, environment),
+			clientSecret: envSecret(store.clientSecretEnv, `${label}.clientSecretEnv`, environment),
+			includeTestOrders: store.includeTestOrders === true,
+		};
+	});
+	for (const key of ["id", "shopDomain"]) {
+		if (new Set(stores.map((store) => store[key])).size !== stores.length) {
+			throw new Error(`storeReader.stores cannot repeat ${key}`);
+		}
+	}
+	const grants = reader.grants.map((candidate, index) => {
+		const label = `storeReader.grants[${index}]`;
+		const grant = object(candidate, label);
+		const targetId = text(grant.targetId, `${label}.targetId`);
+		const contextId = text(grant.contextId, `${label}.contextId`);
+		if (
+			contextId.length > 256
+			|| /[\u0000-\u001f\u007f]/u.test(contextId)
+			|| !contextId.startsWith(`${targetId}:`)
+		) {
+			throw new Error(`${label}.contextId must be an exact context owned by its target`);
+		}
+		const storeId = text(grant.storeId, `${label}.storeId`);
+		if (!stores.some((store) => store.id === storeId)) {
+			throw new Error(`${label}.storeId references unknown store ${storeId}`);
+		}
+		return { targetId, contextId, storeId };
+	});
+	if (new Set(grants.map((grant) => grant.contextId)).size !== grants.length) {
+		throw new Error("storeReader.grants cannot repeat a context");
+	}
+	return {
+		apiVersion,
+		requestTimeoutMs: integer(reader.requestTimeoutMs, 15_000, "storeReader.requestTimeoutMs", 1_000, 60_000),
+		stores,
+		storesById: new Map(stores.map((store) => [store.id, store])),
+		grants,
+		grantsByContextId: new Map(grants.map((grant) => [grant.contextId, grant])),
+	};
+}
+
 function webAppConfig(raw, environment) {
 	if (raw === undefined) return undefined;
 	const webApp = object(raw, "webApp");
@@ -1642,7 +1710,7 @@ function targetConfig(raw, index, environment) {
 				const label = `targets[${index}].runtimeEnv.${rawKey}`;
 				const key = text(rawKey, `targets[${index}].runtimeEnv key`);
 				const isHostOwnedChannelSetting =
-					/^(?:MOM_(?:EMAIL|FORM|MATTERMOST|MCP|OPERATOR|PHONE|ROCKETCHAT|SCHEDULED|SERVICE_MAILBOX|SITE|SLACK|TELEGRAM|WEB|ZULIP)_|FAT_TOOLS_TOKEN)/.test(key)
+					/^(?:MOM_(?:EMAIL|FORM|MATTERMOST|MCP|OPERATOR|PHONE|ROCKETCHAT|SCHEDULED|SERVICE_MAILBOX|SITE|SLACK|STORE|TELEGRAM|WEB|ZULIP)_|FAT_TOOLS_TOKEN)/.test(key)
 					&& key !== "MOM_EMAIL_LOG_MODE";
 				if (!/^[A-Z_][A-Z0-9_]{0,127}$/.test(key)) {
 					throw new Error(`${label} has an invalid environment variable name`);
@@ -1775,6 +1843,12 @@ export async function loadConfig(path, environment = process.env) {
 			if (grant.address !== target.agent.email) {
 				throw new Error(`${label}.address must match its target named-agent mailbox`);
 			}
+		}
+	}
+	const storeReader = storeReaderConfig(raw.storeReader, environment);
+	for (const [index, grant] of (storeReader?.grants ?? []).entries()) {
+		if (!targetIds.has(grant.targetId)) {
+			throw new Error(`storeReader.grants[${index}].targetId references unknown target ${grant.targetId}`);
 		}
 	}
 	const actorTarget = text(routing.actorTarget, "routing.actorTarget");
@@ -2165,6 +2239,7 @@ export async function loadConfig(path, environment = process.env) {
 			...serviceMailbox,
 			grantsByContextId: new Map(serviceMailbox.grants.map((grant) => [grant.contextId, grant])),
 		} : undefined,
+		storeReader,
 		webApp,
 		mcp,
 		openAi,
