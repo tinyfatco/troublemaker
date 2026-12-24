@@ -147,6 +147,25 @@ the verified context.
 - Test orders are left out unless the store sets `includeTestOrders: true`.
 - Results set `complete: false` when a store exceeds the paging limits.
 
+### Description proposals
+
+Set `descriptionProposals: true` on a store to let its agent propose product
+descriptions. It is off by default. **Hostd cannot change a store yet:** a yes
+is recorded and nothing is published.
+
+- The agent gets `store_propose_description` and `store_proposals`. It can
+  propose a description and see the outcome, but has no route to answer.
+- Only an account with the `owner` role sees and answers cards, through the
+  signed web app routes `GET /v1/app/approvals` and
+  `POST /v1/app/approvals/decide`. A yes in chat does not count.
+- Each answer covers one exact text, once, within 24 hours. A new proposal for
+  the same product replaces the open one.
+- On a yes, Hostd reads the product again. If its description changed, the yes
+  does not count and the owner gets a new card.
+- Unlike store reads, proposals are saved: Hostd's database keeps the product
+  title and both descriptions. Records older than 30 days are deleted the next
+  time that Hostd handles a proposal.
+
 ## Host-owned OpenAI models
 
 Top-level `openAi` moves selected OCI runtimes onto one Hostd-owned Responses

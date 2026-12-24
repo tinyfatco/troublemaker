@@ -41,4 +41,27 @@ await assert.rejects(
 	() => tools[0]!.execute("call", {} as never, undefined as never, undefined as never, undefined as never),
 	/502.*store_orders_access_denied/,
 );
+
+const proposalTools = createStoreReaderToolDefinitions({
+	baseUrl: "http://host.example:3099",
+	token: "synthetic-capability",
+	contextId: "front-desk:relationship:example",
+	proposals: true,
+	fetch: (async (input: string, init: RequestInit) => {
+		requests.push({ url: input, body: JSON.parse(String(init.body)), authorization: null });
+		return Response.json({ ok: true });
+	}) as typeof fetch,
+}).slice(3);
+assert.deepEqual(proposalTools.map((tool) => tool.name), ["store_propose_description", "store_proposals"]);
+assert.match(proposalTools[0]!.description, /never invent/);
+await proposalTools[0]!.execute(
+	"call",
+	{ product_id: "gid://shopify/Product/1", description: "New", decision: "yes" } as never,
+	undefined as never, undefined as never, undefined as never,
+);
+assert.deepEqual(requests.at(-1)!.body, {
+	product_id: "gid://shopify/Product/1",
+	description: "New",
+	context_id: "front-desk:relationship:example",
+});
 console.log("store reader tool tests passed");
