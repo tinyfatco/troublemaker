@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { descriptionHtml, descriptionMatches } from "../src/description-html.mjs";
+import { descriptionHtml, descriptionMatches, isPlainDescription } from "../src/description-html.mjs";
 
 test("plain text becomes paragraphs and line breaks", () => {
 	assert.equal(descriptionHtml("A mug.\nHolds 12 oz.\n\n\nMade by hand.\r\n"), "<p>A mug.<br>Holds 12 oz.</p>\n<p>Made by hand.</p>");
@@ -61,4 +61,25 @@ test("the read-back refuses anything the owner did not approve", () => {
 	assert.equal(descriptionMatches("", ""), false);
 	// Text that was escaped twice shows different words.
 	assert.equal(descriptionMatches("<p>Mug &amp;amp; bowl</p>", "Mug & bowl"), false);
+});
+
+test("only a page of plain paragraphs and line breaks can be replaced", () => {
+	for (const html of ["", "<p></p>", "<p>A mug.</p>", "<P>A mug.<BR/>12 oz &mdash; oat</P>\n<p>Handmade.<br /></p>"]) {
+		assert.equal(isPlainDescription(html), true, html);
+	}
+	for (const html of [
+		null, undefined,
+		"<p><img src=\"https://example.com/x.png\"></p>",
+		"<p><a href=\"https://example.com\">Care</a></p>",
+		"<ul><li>Oat</li></ul>",
+		"<table><tr><td>S</td></tr></table>",
+		"<p><strong>A mug.</strong></p>",
+		"<p class=\"lead\">A mug.</p>",
+		"<div>A mug.</div>",
+		"<pre>A mug.</pre>",
+		"<p>A mug.</p><!-- size chart -->",
+		"<p>A mug.</p><iframe src=\"https://example.com\"></iframe>",
+		"<p>A mug.",
+		"A mug.",
+	]) assert.equal(isPlainDescription(html), false, String(html));
 });

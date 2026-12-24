@@ -41,8 +41,8 @@ function decoded(value) {
 	return known ? text : null;
 }
 
-/** Reads back only <p> and <br> without attributes. Returns null for any other markup. */
-function htmlParagraphs(html) {
+/** Reads only <p> and <br> without attributes. Returns null for any other markup. */
+function htmlParagraphs(html, readText = decoded) {
 	const paragraphs = [];
 	let lines = null;
 	for (const part of html.split(/(<[^>]*>)/)) {
@@ -58,13 +58,22 @@ function htmlParagraphs(html) {
 			lines.push("");
 		} else {
 			if (/[<>]/.test(part)) return null;
-			const text = decoded(part);
+			const text = readText(part);
 			if (text === null) return null;
 			if (lines) lines[lines.length - 1] += text;
 			else if (shownLine(text)) return null;
 		}
 	}
 	return lines ? null : paragraphs;
+}
+
+/**
+ * True when replacing the page can lose nothing but its words: the HTML is only
+ * <p> and <br> without attributes, or empty. Anything not recognised is refused.
+ * Check this when making a card, and again on fresh HTML just before any change.
+ */
+export function isPlainDescription(html) {
+	return typeof html === "string" && htmlParagraphs(html, (text) => text) !== null;
 }
 
 /**

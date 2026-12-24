@@ -27,6 +27,7 @@ const target = {
 };
 const MUG = "gid://shopify/Product/1";
 const VASE = "gid://shopify/Product/2";
+const LAMP = "gid://shopify/Product/3";
 
 async function setup(run, { descriptionProposals = true } = {}) {
 	const directory = await mkdtemp(join(tmpdir(), "hostd-store-proposals-"));
@@ -35,7 +36,8 @@ async function setup(run, { descriptionProposals = true } = {}) {
 	const calls = [];
 	const products = {
 		[MUG]: { id: MUG, title: "Mug", status: "ACTIVE", description: "A mug.", descriptionHtml: "<p>A mug.</p>" },
-		[VASE]: { id: VASE, title: "Vase", status: "ACTIVE", description: "Old Tall", descriptionHtml: "<h2>Old</h2><ul><li>Tall</li></ul>" },
+		[VASE]: { id: VASE, title: "Vase", status: "ACTIVE", description: "Old Tall", descriptionHtml: "<p>Old<br>Tall</p>" },
+		[LAMP]: { id: LAMP, title: "Lamp", status: "ACTIVE", description: "Brass", descriptionHtml: "<ul><li>Brass</li></ul>" },
 	};
 	const stores = ["one", "two"].map((id) => ({
 		id, shopDomain: `example-${id}.myshopify.com`, clientId: id, clientSecret: "host-only-secret", descriptionProposals,
@@ -226,6 +228,25 @@ test("if the page changed, the yes does not count and the owner is asked again",
 	});
 });
 
+test("a page with formatting gets no card, so nothing on it can be lost", async () => {
+	await setup(async ({ products, propose, cards, decide, statuses }) => {
+		const offered = await propose("A brass lamp.", LAMP);
+		assert.equal(offered.status, 200);
+		assert.deepEqual([offered.body.card_made, offered.body.store_changed, offered.body.proposal_id], [false, false, undefined]);
+		assert.match(offered.body.next, /paste/);
+		assert.deepEqual(await cards(), []);
+		assert.deepEqual(await statuses(), []);
+
+		// Formatting added after the card was made: the yes does not count and no new card appears.
+		await propose();
+		const [{ id }] = await cards();
+		products[MUG].descriptionHtml = "<p>A mug.</p><p><img src=\"https://example.com/mug.png\"></p>";
+		assert.deepEqual((await decide(id)).body, { status: "outdated", storeChanged: false });
+		assert.deepEqual(await cards(), []);
+		assert.deepEqual(await statuses(), ["outdated"]);
+	});
+});
+
 test("proposals take plain visible text for a real product only", async () => {
 	await setup(async ({ products, propose, cards }) => {
 		for (const [description, error] of [
@@ -241,7 +262,6 @@ test("proposals take plain visible text for a real product only", async () => {
 		products[MUG].status = "ARCHIVED";
 		assert.equal((await propose("New")).body.error, "product_not_found");
 		assert.equal((await propose("New vase", VASE)).status, 200);
-		assert.equal((await cards())[0].replacesFormatting, true);
 		for (let id = 10; id < 20; id += 1) {
 			const gid = `gid://shopify/Product/${id}`;
 			products[gid] = { ...products[VASE], id: gid };

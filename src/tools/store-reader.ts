@@ -45,7 +45,7 @@ function proposalTools(options: StoreReaderToolOptions): ToolDefinition<any>[] {
 		defineTool({
 			name: "store_propose_description",
 			label: "store_propose_description",
-			description: "Show the owner a proposed new description for one product, on a card with Yes and No buttons in the app. This does not change the store, and you cannot approve it: a yes in chat does not count, so point the owner to the card. Changes are switched off, so even an approved description is not published yet. Never say the page was updated. Use only facts from this product's own listing or the owner, and never invent one or borrow one from another product. Give a size as its measurements, without claims such as generous or oversized. Before the first proposal for a product, check that its size, material and care are known, as far as they apply. If any is missing, ask the owner in chat and wait for the answer before proposing. A new proposal for the same product replaces the open one.",
+			description: "Show the owner a proposed new description for one product, on a card with Yes and No buttons in the app. This does not change the store, and you cannot approve it: a yes in chat does not count, so point the owner to the card. Changes are switched off, so even an approved description is not published yet. Never say the page was updated. Use only facts from this product's own listing or the owner, and never invent one or borrow one from another product. Give a size as its measurements, without claims such as generous or oversized. Before the first proposal for a product, check that its size, material and care are known, as far as they apply. If any is missing, ask the owner in chat and wait for the answer before proposing. A new proposal for the same product replaces the open one. If the page has formatting that would be lost, such as photos, links, lists or a table, no card is made: give the owner the text in chat to paste in themselves.",
 			parameters: Type.Object({
 				product_id: Type.String({ description: "Exact product_id from store_products." }),
 				description: Type.String({
@@ -79,7 +79,7 @@ function proposalTools(options: StoreReaderToolOptions): ToolDefinition<any>[] {
 		defineTool({
 			name: "store_proposals",
 			label: "store_proposals",
-			description: "See whether the owner approved or declined your recent description proposals, or whether they expired or were replaced. Outdated means the page changed before the owner answered, so they were asked again on a new card. store_changed says whether the store was changed.",
+			description: "See whether the owner approved or declined your recent description proposals, or whether they expired or were replaced. Outdated means the page changed before the owner answered, so that answer did not count. They were asked again on a new card, unless the page now has formatting that would be lost. store_changed says whether the store was changed.",
 			parameters: Type.Object({}),
 			execute: async () => storeRequest(options, "/v1/store/history", {}),
 		}),

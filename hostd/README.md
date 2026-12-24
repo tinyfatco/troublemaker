@@ -165,8 +165,13 @@ is recorded and nothing is published.
   the same product replaces the open one.
 - Each agent context can have 10 open proposals and make 50 in 24 hours,
   including any that were replaced.
+- A card is made only when the page's current HTML is nothing but `<p>` and
+  `<br>` without attributes, or empty. Replacing any other page could lose
+  photos, links, lists or tables, so the agent gives the owner the text to
+  paste in instead.
 - On a yes, Hostd reads the product again. If its description changed, the yes
-  does not count and the owner gets a new card.
+  does not count and the owner gets a new card, or no card if the page now has
+  formatting.
 - Unlike store reads, proposals are saved: Hostd's database keeps the product
   title and both descriptions. Records older than 30 days are deleted the next
   time that Hostd handles a proposal.

@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { isPlainDescription } from "./description-html.mjs";
 import { HostStoreReader, StoreReaderError } from "./store-reader.mjs";
 
 const PROPOSAL_TTL_MS = 24 * 60 * 60 * 1_000;
@@ -84,7 +85,7 @@ export class HostStoreProposals {
 			title: product.title,
 			text: product.text,
 			sha256: createHash("sha256").update(product.html).digest("hex"),
-			formatted: /<(?!\/?(?:p|br)\b)[a-z]/i.test(product.html),
+			formatted: !isPlainDescription(product.html),
 		};
 	}
 
@@ -113,6 +114,16 @@ export class HostStoreProposals {
 		const product = await this.current(target, contextId, productId);
 		if (collapsed(product.text) === collapsed(description)) {
 			throw new StoreReaderError(400, "description_unchanged");
+		}
+		if (product.formatted) {
+			// Replacing the page would lose its photos, links, lists or tables, so the owner edits it by hand.
+			return {
+				ok: true,
+				card_made: false,
+				product: product.title,
+				store_changed: false,
+				next: "No card was made, because this page has formatting such as photos, links, lists or a table, and replacing the description would lose it. Give the owner the new text in chat to paste in where they want it, and say why there is no card. The page has not been changed.",
+			};
 		}
 		this.tidy();
 		const id = this.transaction(() => {
@@ -208,14 +219,15 @@ export class HostStoreProposals {
 			return { status: "declined", storeChanged: false };
 		}
 		const product = await this.current(target, contextId, row.product_id);
-		if (product.sha256 === row.before_sha256) {
+		if (!product.formatted && product.sha256 === row.before_sha256) {
 			this.close(id, "approved", ownerSubject);
 			return { status: "approved", storeChanged: false };
 		}
-		// The page changed after the card was made, so this yes does not count. Ask again.
+		// The page changed after the card was made, so this yes does not count. Ask again,
+		// unless the page now has formatting that a new description would lose.
 		return this.transaction(() => {
 			this.close(id, "outdated", ownerSubject);
-			if (collapsed(product.text) !== collapsed(row.after_text)) {
+			if (!product.formatted && collapsed(product.text) !== collapsed(row.after_text)) {
 				this.insert({
 					target, contextId, storeId, productId: row.product_id, product, description: row.after_text,
 				});
