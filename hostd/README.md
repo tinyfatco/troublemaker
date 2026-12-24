@@ -155,6 +155,9 @@ is recorded and nothing is published.
 
 - The agent gets `store_propose_description` and `store_proposals`. It can
   propose a description and see the outcome, but has no route to answer.
+- The tool makes the agent list missing basic facts, such as size, and refuses
+  to make a card until the owner has been asked. This relies on the agent
+  reporting honestly; the owner still has to check the text.
 - Only an account with the `owner` role sees and answers cards, through the
   signed web app routes `GET /v1/app/approvals` and
   `POST /v1/app/approvals/decide`. A yes in chat does not count.

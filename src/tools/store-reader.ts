@@ -45,7 +45,7 @@ function proposalTools(options: StoreReaderToolOptions): ToolDefinition<any>[] {
 		defineTool({
 			name: "store_propose_description",
 			label: "store_propose_description",
-			description: "Show the owner a proposed new description for one product, on a card with Yes and No buttons in the app. This does not change the store, and you cannot approve it: a yes in chat does not count, so point the owner to the card. Changes are switched off, so even an approved description is not published yet. Never say the page was updated. Use only facts from the store or the owner. Ask the owner for any missing fact, such as a size or material; never invent it. A new proposal for the same product replaces the open one.",
+			description: "Show the owner a proposed new description for one product, on a card with Yes and No buttons in the app. This does not change the store, and you cannot approve it: a yes in chat does not count, so point the owner to the card. Changes are switched off, so even an approved description is not published yet. Never say the page was updated. Use only facts from the store or the owner, and never invent one. Before the first proposal for a product, check that its size, material and care are known, as far as they apply. If any is missing, ask the owner in chat and wait for the answer before proposing. A new proposal for the same product replaces the open one.",
 			parameters: Type.Object({
 				product_id: Type.String({ description: "Exact product_id from store_products." }),
 				description: Type.String({
@@ -53,9 +53,20 @@ function proposalTools(options: StoreReaderToolOptions): ToolDefinition<any>[] {
 					minLength: 1,
 					maxLength: 5000,
 				}),
+				missing_facts: Type.Array(Type.String({ maxLength: 100 }), {
+					description: "Basic facts a buyer needs that neither the store nor the owner has given, such as size, material or care. If this is not empty, no card is made and you must ask the owner. Leave out a fact only if it is known, does not apply, or the owner was asked and chose to skip it.",
+					maxItems: 10,
+				}),
 			}),
 			execute: async (_id: string, input: unknown) => {
-				const { product_id, description } = input as { product_id: string; description: string };
+				const { product_id, description, missing_facts } = input as {
+					product_id: string;
+					description: string;
+					missing_facts: string[];
+				};
+				if (!Array.isArray(missing_facts) || missing_facts.length > 0) {
+					throw new Error("No card was made. Ask the owner for the missing facts and wait for their answer. Do not guess them.");
+				}
 				return storeRequest(options, "/v1/store/propose", { product_id, description });
 			},
 		}),
