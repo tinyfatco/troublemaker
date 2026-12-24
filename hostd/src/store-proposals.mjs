@@ -4,6 +4,8 @@ import { HostStoreReader, StoreReaderError } from "./store-reader.mjs";
 const PROPOSAL_TTL_MS = 24 * 60 * 60 * 1_000;
 const RETENTION_MS = 30 * 24 * 60 * 60 * 1_000;
 const MAX_OPEN_PROPOSALS = 10;
+const DAY_MS = 24 * 60 * 60 * 1_000;
+const MAX_DAILY_PROPOSALS = 50;
 const MAX_DESCRIPTION_CHARACTERS = 5_000;
 const MAX_CURRENT_HTML_CHARACTERS = 64 * 1024;
 const PRODUCT_ID_RE = /^gid:\/\/shopify\/Product\/\d{1,20}$/;
@@ -114,6 +116,11 @@ export class HostStoreProposals {
 		}
 		this.tidy();
 		const id = this.transaction(() => {
+			// Replaced cards count too, so replacing one card over and over cannot fill the database.
+			const { made } = this.database.prepare(
+				"SELECT COUNT(*) AS made FROM store_proposals WHERE context_id = ? AND created_at > ?",
+			).get(contextId, this.time(-DAY_MS));
+			if (made >= MAX_DAILY_PROPOSALS) throw new StoreReaderError(409, "daily_proposal_limit");
 			// One open card per product. An answer to the old card no longer counts.
 			this.database.prepare(`
 				UPDATE store_proposals SET status = 'replaced'

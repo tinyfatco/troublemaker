@@ -163,6 +163,8 @@ is recorded and nothing is published.
   `POST /v1/app/approvals/decide`. A yes in chat does not count.
 - Each answer covers one exact text, once, within 24 hours. A new proposal for
   the same product replaces the open one.
+- Each agent context can have 10 open proposals and make 50 in 24 hours,
+  including any that were replaced.
 - On a yes, Hostd reads the product again. If its description changed, the yes
   does not count and the owner gets a new card.
 - Unlike store reads, proposals are saved: Hostd's database keeps the product

@@ -267,3 +267,20 @@ test("Hostd has no store mutation", async () => {
 		assert.doesNotMatch(await readFile(new URL(`../src/${file}`, import.meta.url), "utf8"), /mutation|productUpdate|write_products/);
 	}
 });
+
+test("an agent can make 50 proposals a day, counting the ones it replaced", async () => {
+	await setup(async ({ store, clock, propose, cards }) => {
+		for (let index = 1; index <= 50; index += 1) {
+			assert.equal((await propose(`Mug text ${index}.`)).status, 200);
+		}
+		const refused = await propose("Mug text 51.");
+		assert.equal(refused.status, 409);
+		assert.match(JSON.stringify(refused.body), /daily_proposal_limit/);
+		assert.equal((await propose("Vase text.", VASE)).status, 409);
+		// The refusal leaves the open card as it was and saves nothing.
+		assert.deepEqual((await cards()).map(({ after }) => after), ["Mug text 50."]);
+		assert.equal(store.database.prepare("SELECT COUNT(*) AS rows FROM store_proposals").get().rows, 50);
+		clock.now += 24 * HOUR;
+		assert.equal((await propose("Mug text 51.")).status, 200);
+	});
+});
