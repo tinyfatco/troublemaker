@@ -155,8 +155,9 @@ bounds all agents routed to the same principal; it defaults to three, or to one
 less than the global limit when that is smaller, so one customer cannot take
 every slot. A reply that finds no free slot waits in arrival order for up to
 `slotWaitSeconds` (default `120`, maximum `300`) and is refused only after that
-with `429 openai_*_concurrency_limited`, which the chat shows as a plain request
-to send the message again. A reply held back by its own customer's limit does not
+with `429 openai_*_concurrency_limited`, which the chat shows as a plain message
+to ask the agent to continue in a minute. Setup-mode texts are answered one at a time, so they
+wait at most 10 seconds. A reply held back by its own customer's limit does not
 delay anyone else's. Waiting reserves no spend. An exhausted monthly cap is
 refused as soon as a slot is free.
 

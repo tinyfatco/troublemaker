@@ -10,6 +10,7 @@ import {
 	sealPrivateValue,
 	stablePrivateKey,
 } from "./security.mjs";
+import { directPhoneSlotWaitSeconds } from "./openai.mjs";
 import { PhoneApiAgent } from "./phone-api-agent.mjs";
 
 const SIGNATURE_MAX_AGE_MILLISECONDS = 5 * 60 * 1000;
@@ -630,7 +631,9 @@ export class PhoneGateway {
 	}
 
 	async deliverApiAgentTurns() {
-		const modelLeaseSeconds = Math.ceil(this.config.openAi.requestTimeoutMs / 1000) + 30;
+		const modelLeaseSeconds = Math.ceil(
+			this.config.openAi.requestTimeoutMs / 1000 + directPhoneSlotWaitSeconds(this.config),
+		) + 30;
 		for (let handled = 0; handled < 25; handled++) {
 			if (this.stopped) return;
 			let didWork = false;

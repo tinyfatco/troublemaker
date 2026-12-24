@@ -10,11 +10,11 @@ function sent(message: string, genericErrors: boolean): string {
 	return JSON.parse(output.slice("data: ".length)).message;
 }
 
-test("a reply that never got a slot says so plainly, in every chat", () => {
+test("a reply that ran out of waiting time says so plainly, in every chat", () => {
 	for (const limit of ["context", "customer", "global"]) {
 		const error = `429 "openai_${limit}_concurrency_limited"`;
 		for (const generic of [true, false]) {
-			assert.match(sent(error, generic), /send it again in a minute/);
+			assert.match(sent(error, generic), /Ask me to continue in a minute/);
 			assert.doesNotMatch(sent(error, generic), /openai|429/);
 		}
 	}

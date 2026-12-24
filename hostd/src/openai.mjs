@@ -12,6 +12,8 @@ import { contextCapability } from "./security.mjs";
 const OPENAI_RESPONSES_URL = "https://api.openai.com/v1/responses";
 const MAXIMUM_USAGE_PARSE_BYTES = 2 * 1024 * 1024;
 const TOKENS_PER_MILLION = 1_000_000;
+// Direct texts are answered one at a time, so a long wait would hold up everyone's.
+const DIRECT_PHONE_SLOT_WAIT_SECONDS = 10;
 const DIRECT_PHONE_THINKING_OVERRIDES = new Set(["low"]);
 const ALLOWED_BODY_FIELDS = new Set([
 	"model",
@@ -256,7 +258,7 @@ export class HostOpenAi {
 	 * Reserves a reply slot, waiting in arrival order when none is free. A request
 	 * held back only by its own agent or customer limit does not block the others.
 	 */
-	#reserveSlot(reserve, signal) {
+	#reserveSlot(reserve, signal, waitSeconds) {
 		return new Promise((resolve, reject) => {
 			const waiter = {
 				attempt: (final) => {
@@ -281,7 +283,7 @@ export class HostOpenAi {
 			};
 			const deadline = setTimeout(
 				() => waiter.attempt(true),
-				this.config.openAi.slotWaitSeconds * 1000,
+				waitSeconds * 1000,
 			);
 			// Expired leases free a slot without a completion to announce it.
 			const recheck = setInterval(() => this.#admitWaiting(), 1000);
@@ -369,10 +371,19 @@ export class HostOpenAi {
 			maximumOutputTokens,
 			body,
 			signal,
+			directPhoneSlotWaitSeconds(this.config),
 		);
 	}
 
-	async #completePinned(target, contextId, model, maximumOutputTokens, body, signal) {
+	async #completePinned(
+		target,
+		contextId,
+		model,
+		maximumOutputTokens,
+		body,
+		signal,
+		slotWaitSeconds = this.config.openAi.slotWaitSeconds,
+	) {
 		const requestModel = {
 			...model,
 			maximumOutputTokens,
@@ -409,7 +420,7 @@ export class HostOpenAi {
 				maximumConcurrentGlobal: this.config.openAi.maximumConcurrentGlobal,
 				recordBusy: final,
 			});
-		}, signal);
+		}, signal, slotWaitSeconds);
 		if (!reservation.allowed) {
 			throw new OpenAiError(429, reservation.code, reservation.code, {
 				retryAfterSeconds: reservation.retryAfterSeconds,
@@ -507,6 +518,10 @@ export class HostOpenAi {
 			headers: upstream.headers,
 		});
 	}
+}
+
+export function directPhoneSlotWaitSeconds(config) {
+	return Math.min(config.openAi.slotWaitSeconds ?? DIRECT_PHONE_SLOT_WAIT_SECONDS, DIRECT_PHONE_SLOT_WAIT_SECONDS);
 }
 
 export const OPENAI_COST_ACCOUNTING = OPENAI_MODEL_ACCOUNTING;

@@ -668,6 +668,45 @@ test("a reply that waits too long is refused once, and a cancelled one leaves th
 	}
 });
 
+test("a direct text gives up its wait after 10 seconds while other replies keep waiting", async (t) => {
+	const state = fixture({
+		monthlySpendCapCents: 100_000, slotWaitSeconds: 120,
+		maximumConcurrentGlobal: 1, maximumConcurrentPerCustomer: 1,
+	});
+	addAgents(state, "a".repeat(64), []);
+	state.store.ensureProject("a".repeat(64), "intake", "Private intake");
+	state.store.bindRoute({
+		source: "phone", providerThreadId: "synthetic-phone-thread", principalHash: "a".repeat(64),
+		projectSlug: "intake", targetId: state.target.id, contextId: CONTEXT_A,
+	});
+	const { gateway, open, reply } = replyGateway(state);
+	try {
+		await reply(CONTEXT_B, "running");
+		t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+		const web = new AbortController();
+		const waiting = reply(CONTEXT_B, "web", web.signal);
+		const text = gateway.completeDirectPhone(state.target, CONTEXT_A, LUNA_MODEL, 512, requestBody());
+		let refused;
+		text.catch((error) => { refused = error; });
+		const settle = () => new Promise((resolve) => setImmediate(resolve));
+		t.mock.timers.tick(9_000);
+		await settle();
+		assert.equal(refused, undefined);
+		assert.equal(gateway.waiting.length, 2);
+		t.mock.timers.tick(1_000);
+		await settle();
+		assert.equal(refused?.code, "openai_global_concurrency_limited");
+		assert.equal(gateway.waiting.length, 1);
+		web.abort();
+		await assert.rejects(waiting, (error) => error?.code === "openai_request_cancelled");
+	} finally {
+		t.mock.timers.reset();
+		for (const controller of open.values()) controller.close();
+		await pause();
+		closeFixture(state);
+	}
+});
+
 test("OpenAI reservations survive restart and expired work keeps its worst-case charge", () => {
 	const state = fixture({ monthlySpendCapCents: 100 });
 	const reservedMicrodollars = worstCaseOpenAiReservationMicrodollars(LUNA_MODEL, 32_768);
