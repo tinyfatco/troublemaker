@@ -40,7 +40,7 @@
 		"dev:mac-app": "scripts/run-dev.sh",
 		"smoke:mac-app": "scripts/smoke-mac-app.sh",
 		"test:mac-app-scripts": "node --test test/mac-app-scripts.test.mjs",
-		"test:security-boundaries": "pnpm exec tsx test/gateway-loopback-security.test.ts && pnpm exec tsx test/host-tool-ingress-security.test.ts && pnpm exec tsx test/mcp-ingress-security.test.ts && pnpm exec tsx test/markdown-xss.test.ts && pnpm exec tsx test/webhook-ingress-security.test.ts && pnpm exec tsx test/operator-ingress-security.test.ts && pnpm exec tsx test/email-webhook-auth.test.ts && pnpm exec tsx test/realtime-voice.test.ts && pnpm exec tsx test/protected-token-file.test.ts",
+		"test:security-boundaries": "pnpm exec tsx test/gateway-loopback-security.test.ts && pnpm exec tsx test/host-tool-ingress-security.test.ts && pnpm exec tsx test/mcp-ingress-security.test.ts && pnpm exec tsx test/markdown-xss.test.ts && pnpm exec tsx test/webhook-ingress-security.test.ts && pnpm exec tsx test/operator-ingress-security.test.ts && pnpm exec tsx test/email-webhook-auth.test.ts && pnpm exec tsx test/realtime-voice.test.ts && pnpm exec tsx test/protected-token-file.test.ts && pnpm exec tsx test/gpt-steering.test.ts",
 		"install:local-mac": "scripts/install-local-mac-launch-agents.sh",
 		"doctor:local-mac": "scripts/doctor-local-mac.sh",
 		"test:send-message": "pnpm exec tsx test/send-message.test.ts",
