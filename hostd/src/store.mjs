@@ -75,6 +75,7 @@ export const CONTEXT_CUSTODY_TABLES = Object.freeze([
 	"awareness_sequences",
 	"rocket_chat_posts",
 	"store_proposals",
+	"weekly_notices",
 ]);
 
 export class HostStore {
@@ -838,6 +839,19 @@ export class HostStore {
 			);
 			CREATE UNIQUE INDEX IF NOT EXISTS store_proposals_one_open
 				ON store_proposals(context_id, store_id, product_id) WHERE status = 'open';
+
+			CREATE TABLE IF NOT EXISTS weekly_notices (
+				event_id TEXT NOT NULL,
+				subject TEXT NOT NULL,
+				context_id TEXT NOT NULL,
+				outcome TEXT NOT NULL,
+				attempts INTEGER NOT NULL DEFAULT 0,
+				available_at TEXT NOT NULL,
+				last_error TEXT,
+				created_at TEXT NOT NULL,
+				sent_at TEXT,
+				PRIMARY KEY (event_id, subject)
+			);
 		`);
 		this.migrate();
 		this.backfillRelationshipFunnels();
@@ -4989,6 +5003,48 @@ export class HostStore {
 			WHERE source = 'scheduled-prompt' AND context_id = ? AND received_at >= ?
 				AND (json_extract(payload_json, '$.event.sourceEventType') IS ?) = ?
 		`).get(contextId, since, eventType, exclude ? 0 : 1).count;
+	}
+
+	/** Scheduled runs of one action that finished since `since` and will not be retried. */
+	finishedScheduledActions(action, since) {
+		return this.database.prepare(`
+			SELECT id, context_id AS contextId, target_id AS targetId, status FROM events
+			WHERE source = 'scheduled-prompt' AND status IN ('completed', 'uncertain', 'dead')
+				AND updated_at >= ? AND json_extract(payload_json, '$.event.action') = ?
+			ORDER BY updated_at
+		`).all(since, action);
+	}
+
+	addWeeklyNotice({ eventId, subject, contextId, outcome, createdAt, noneSince }) {
+		this.database.prepare(`
+			INSERT INTO weekly_notices (event_id, subject, context_id, outcome, available_at, created_at)
+			SELECT ?, ?, ?, ?, ?, ? WHERE NOT EXISTS (
+				SELECT 1 FROM weekly_notices WHERE context_id = ? AND subject = ? AND created_at > ?
+			)
+			ON CONFLICT DO NOTHING
+		`).run(eventId, subject, contextId, outcome, createdAt, createdAt, contextId, subject, noneSince);
+	}
+
+	dueWeeklyNotices(timestamp, createdSince, limit) {
+		return this.database.prepare(`
+			SELECT event_id AS eventId, subject, outcome, attempts FROM weekly_notices
+			WHERE sent_at IS NULL AND available_at <= ? AND created_at >= ?
+			ORDER BY available_at LIMIT ?
+		`).all(timestamp, createdSince, limit);
+	}
+
+	finishWeeklyNotice(eventId, subject, timestamp) {
+		this.database.prepare(`
+			UPDATE weekly_notices SET sent_at = ?, attempts = attempts + 1, last_error = NULL
+			WHERE event_id = ? AND subject = ?
+		`).run(timestamp, eventId, subject);
+	}
+
+	retryWeeklyNotice(eventId, subject, availableAt, error) {
+		this.database.prepare(`
+			UPDATE weekly_notices SET available_at = ?, attempts = attempts + 1, last_error = ?
+			WHERE event_id = ? AND subject = ?
+		`).run(availableAt, error, eventId, subject);
 	}
 
 	markEventUncertain(id, error, leaseToken) {

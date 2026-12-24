@@ -1162,6 +1162,22 @@ test("loads bounded scheduled wake shadow and exact host ownership", async () =>
 		raw.scheduledWakes = { mode: "host", webAppAccounts: true };
 		await writeFile(path, JSON.stringify(raw));
 		await assert.rejects(loadConfig(path, ENVIRONMENT), /webAppAccounts requires webApp/);
+		const weeklyNotices = { url: "https://example.com/api/internal/weekly-check", tokenEnv: "WEEKLY_CHECK_TOKEN" };
+		const environment = { ...ENVIRONMENT, WEEKLY_CHECK_TOKEN: "synthetic-weekly-check-token-32-bytes" };
+		raw.webApp = { ...webApp, weeklyNotices };
+		await writeFile(path, JSON.stringify(raw));
+		assert.deepEqual((await loadConfig(path, environment)).webApp.weeklyNotices, {
+			url: weeklyNotices.url,
+			token: environment.WEEKLY_CHECK_TOKEN,
+		});
+		await assert.rejects(loadConfig(path, { ...environment, WEEKLY_CHECK_TOKEN: "short" }), /at least 32 bytes/);
+		raw.webApp.weeklyNotices = { ...weeklyNotices, url: "http://example.com/" };
+		await writeFile(path, JSON.stringify(raw));
+		await assert.rejects(loadConfig(path, environment), /weeklyNotices.url must use https/);
+		raw.webApp.weeklyNotices = weeklyNotices;
+		raw.scheduledWakes = { mode: "host", contextIds: ["front-desk:example:intake"] };
+		await writeFile(path, JSON.stringify(raw));
+		await assert.rejects(loadConfig(path, environment), /weeklyNotices requires scheduledWakes.webAppAccounts/);
 		raw.webApp = webApp;
 
 		raw.scheduledWakes = { mode: "host", contextIds: ["front-desk:example:intake", "front-desk:example:intake"] };

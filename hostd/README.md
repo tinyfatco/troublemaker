@@ -143,7 +143,8 @@ the verified context.
   writes the message itself and asks the model only for one suggestion, when
   something needs attention. A suggestion that fails, takes over 60 seconds or
   contains a number, I, we or our is left out, and the figures still go out. The message
-  appears in the owner's app chat; Hostd does not notify them of it. Deploy a
+  appears in the owner's app chat. If neither sales nor stock could be read, the
+  message says so and the run counts as failed, without a retry. Deploy a
   runtime image that accepts `weekly_store` before the Hostd that sends it.
 - Hostd keeps the client ID, secret and access token. The container receives
   only a capability for these routes. Hostd does not write store data to disk,
@@ -1002,6 +1003,15 @@ later restart. Heartbeat and compaction never start one of these agents while it
 sleeps; they still run while it is awake. Explicit `contextIds` keep waking for
 both. Turning this on restarts online containers, so do it while they are idle,
 and deploy a runtime image that accepts scheduled `web-app:` prompts first.
+
+`webApp.weeklyNotices` (`{url, tokenEnv}`, off by default, requires
+`webAppAccounts` in `host` mode) tells the website when an owner's weekly store
+check is finished, so the website can email them. Hostd posts only `{id, subject,
+status}`: the run's ID, the account subject and `ready` or `failed`. It sends no
+figures and needs no email key. `failed` means the run broke or
+could read neither sales nor stock, and Hostd will not retry it. Each
+owner gets at most one notice per agent in 20 hours. A failed call is retried for
+12 hours, so the website must treat a repeated `id` and `subject` as one email.
 
 For contexts Hostd owns, the web app session reports `capabilities.routines` and
 the gateway serves `GET /v1/app/routines`, `POST /v1/app/routines/create` with

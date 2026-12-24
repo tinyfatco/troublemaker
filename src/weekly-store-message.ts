@@ -131,3 +131,14 @@ export async function weeklyMessage(
 	}
 	return figures;
 }
+
+/** Saves the message, then fails the run if nothing was read, so nobody is told the check is ready. */
+export async function deliverWeeklyMessage(
+	check: WeeklyCheck,
+	suggest: SuggestText,
+	save: (message: string) => Promise<void>,
+	options?: Parameters<typeof weeklyMessage>[2],
+): Promise<void> {
+	await save(await weeklyMessage(check, suggest, options));
+	if (!check.sales.read && !check.stock.read) throw new Error("neither sales nor stock could be read");
+}
