@@ -5,7 +5,7 @@ const HOUR_MS = 60 * 60 * 1000;
 // Older runs are never announced, so turning this on does not email about the past.
 const NEW_RUN_MS = 12 * HOUR_MS;
 // The website's email provider drops a repeat for 24 hours. Stop trying well before that.
-const RETRY_MS = 12 * HOUR_MS;
+export const RETRY_MS = 12 * HOUR_MS;
 // An agent can write its own schedule files, so limit how often an owner can be emailed.
 const ONE_PER_OWNER_MS = 20 * HOUR_MS;
 const MAXIMUM_RETRY_DELAY_MS = 30 * 60 * 1000;
