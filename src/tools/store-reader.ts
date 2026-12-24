@@ -49,7 +49,7 @@ async function storeRequest(options: StoreReaderToolOptions, path: string, body:
 const LOW_STOCK_DAYS = 14;
 const LOW_STOCK_ITEMS = 5;
 // Below this many orders in the earlier week, a drop is too small a sample to raise.
-const SALES_DROP_MINIMUM_ORDERS = 5;
+const SALES_DROP_MINIMUM_ORDERS = 10;
 const SALES_DROP_PERCENT = 30;
 
 function weeklySales(sales: any) {
@@ -74,7 +74,9 @@ function weeklyStock(stock: any) {
 	if (!Array.isArray(stock.items)) throw new Error("The host returned stock without items.");
 	const active = stock.items.filter((item: any) => item.status === "active" && item.tracked);
 	const estimated = stock.sales_rate === "available";
-	const low = active.filter((item: any) => item.days_left !== null && item.days_left <= LOW_STOCK_DAYS);
+	const withinCutoff = active.filter((item: any) => item.days_left !== null && item.days_left <= LOW_STOCK_DAYS);
+	// Items that keep selling at zero stock, such as made to order, never need a reorder warning.
+	const low = withinCutoff.filter((item: any) => !item.sells_when_out);
 	return {
 		read: true,
 		days_left_available: estimated,
@@ -87,11 +89,12 @@ function weeklyStock(stock: any) {
 			available: item.available,
 			days_left: item.days_left,
 			pace_days: item.pace_days,
-			sells_when_out: item.sells_when_out,
 		})),
+		low_but_keeps_selling_when_out: estimated ? withinCutoff.length - low.length : null,
 		// Often discontinued, so these are counted and not raised as running low.
 		out_of_stock_without_recent_sales: estimated
-			? active.filter((item: any) => item.available !== null && item.available <= 0 && item.days_left === null).length
+			? active.filter((item: any) =>
+				!item.sells_when_out && item.available !== null && item.available <= 0 && item.days_left === null).length
 			: null,
 		complete: stock.complete === true,
 	};
@@ -127,7 +130,8 @@ const WEEKLY_RULES = [
 	"Every number must be copied from this result; never work one out, round it or recall one from earlier.",
 	"Call the two periods the last 7 days and the 7 days before, because they are not calendar weeks.",
 	"If status is needs_attention: give orders and sales for both weeks, then each running_low item with its stock, days_left and pace_days, saying once that days left is an estimate and may be too high for items that are new or were recently out of stock, then one suggested next step for the most urgent point. If running_low_count is higher than the items listed, say how many there are in all.",
-	"If status is nothing_needs_attention: say so in one or two lines, with the sales for both weeks and no suggestion.",
+	"If status is nothing_needs_attention: say so in one or two lines, with the sales for both weeks and no suggestion. If out_of_stock_without_recent_sales is above zero, add that count in a few words, such as: 3 items are out of stock but had no recent sales.",
+	"Do not mention low_but_keeps_selling_when_out: those items can still be bought at zero stock.",
 	"If status is could_not_check_everything: say what could not be read, and do not say that all is well.",
 	"Whenever a part has read false, or days_left_available is false, say plainly that it could not be read this time. Never give it as zero or as nothing running low. Whenever complete is false, say that part is incomplete.",
 	"Do not mention ads: there is no ad data.",

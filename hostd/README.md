@@ -135,10 +135,11 @@ the verified context.
   They run fixed queries, never select customer fields, and return totals and
   product rows. Neither the agent nor its request can choose the store.
 - `store_weekly_check` combines sales and stock into one small result for a
-  weekly message. It lists items with 14 days or less left, and reports a failed
-  read as failed, never as zero. To send it on a schedule, create a routine with
-  the text `Send me the weekly store check.` (see Scheduled wakes below). The
-  message appears in the owner's app chat; Hostd does not notify them of it.
+  weekly message. It lists items with 14 days or less left, counts items that
+  keep selling at zero stock separately, and reports a failed read as failed,
+  never as zero. To send it on a schedule, create a routine with the text
+  `Send me the weekly store check.` (see Scheduled wakes below). The message
+  appears in the owner's app chat; Hostd does not notify them of it.
 - Hostd keeps the client ID, secret and access token. The container receives
   only a capability for these routes. Hostd does not write store data to disk,
   but tool results become part of the agent's own conversation history.

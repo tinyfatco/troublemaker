@@ -88,10 +88,35 @@ const many = await weekly({ sales, stock: { ...stock, items: Array.from({ length
 assert.equal(many.stock.running_low_count, 8);
 assert.equal(many.stock.running_low.length, 5);
 
-const drop = await weekly({ sales: { ...sales, current: { orders: 3, total: "300.00" } }, stock });
+// Items that keep selling at zero stock are counted apart and never raised.
+const madeToOrder = [
+	item("Made to order", 0, 0, { sells_when_out: true }), item("Preorder", -3, 0, { sells_when_out: true }),
+	item("Slow made to order", 0, null, { sells_when_out: true }),
+];
+const keepsSelling = await weekly({ sales, stock: { ...stock, items: madeToOrder } });
+assert.equal(keepsSelling.status, "nothing_needs_attention");
+assert.equal(keepsSelling.stock.running_low_count, 0);
+assert.deepEqual(keepsSelling.stock.running_low, []);
+assert.equal(keepsSelling.stock.low_but_keeps_selling_when_out, 2);
+assert.equal(keepsSelling.stock.out_of_stock_without_recent_sales, 0);
+const mixed = await weekly({ sales, stock: { ...stock, items: [...madeToOrder, item("Mug", 2, 3)] } });
+assert.equal(mixed.status, "needs_attention");
+assert.deepEqual(mixed.stock.running_low.map((row: any) => row.product), ["Mug"]);
+
+// A quiet week still has to mention items sitting at zero.
+assert.match(
+	tools[3]!.description,
+	/nothing_needs_attention[^"]*If out_of_stock_without_recent_sales is above zero, add that count/,
+);
+
+const halved = { ...sales, current: { orders: 5, total: "300.00" } };
+const drop = await weekly({ sales: { ...halved, previous: { orders: 10, total: "600.00" } }, stock });
 assert.equal(drop.status, "needs_attention");
+const nineOrders = await weekly({ sales: { ...halved, previous: { orders: 9, total: "600.00" } }, stock });
+assert.equal(nineOrders.sales.sales_change_percent, -50);
+assert.equal(nineOrders.status, "nothing_needs_attention");
 const smallDrop = await weekly({
-	sales: { ...sales, current: { orders: 0, total: "0.00" }, previous: { orders: 4, total: "300.00" } }, stock,
+	sales: { ...sales, current: { orders: 0, total: "0.00" }, previous: { orders: 9, total: "300.00" } }, stock,
 });
 assert.equal(smallDrop.status, "nothing_needs_attention");
 const firstWeek = await weekly({ sales: { ...sales, previous: { orders: 0, total: "0.00" } }, stock });
@@ -108,6 +133,7 @@ assert.deepEqual(Object.keys(noStock.stock), ["read", "error"]);
 const noPace = await weekly({ sales, stock: { ...stock, sales_rate: "store_orders_incomplete" } });
 assert.equal(noPace.status, "could_not_check_everything");
 assert.equal(noPace.stock.running_low_count, null);
+assert.equal(noPace.stock.low_but_keeps_selling_when_out, null);
 assert.equal((await weekly({ sales: { ...sales, complete: false }, stock })).status, "could_not_check_everything");
 assert.equal((await weekly({ sales: { ok: true }, stock })).sales.read, false);
 const nothing = await weekly({});
