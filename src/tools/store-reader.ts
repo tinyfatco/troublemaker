@@ -45,7 +45,7 @@ function proposalTools(options: StoreReaderToolOptions): ToolDefinition<any>[] {
 		defineTool({
 			name: "store_propose_description",
 			label: "store_propose_description",
-			description: "Show the owner a proposed new description for one product, on a card with Yes and No buttons in the app. This does not change the store, and you cannot approve it: a yes in chat does not count, so point the owner to the card. Changes are switched off, so even an approved description is not published yet. Never say the page was updated. Use only facts from the store or the owner, and never invent one. Before the first proposal for a product, check that its size, material and care are known, as far as they apply. If any is missing, ask the owner in chat and wait for the answer before proposing. A new proposal for the same product replaces the open one.",
+			description: "Show the owner a proposed new description for one product, on a card with Yes and No buttons in the app. This does not change the store, and you cannot approve it: a yes in chat does not count, so point the owner to the card. Changes are switched off, so even an approved description is not published yet. Never say the page was updated. Use only facts from this product's own listing or the owner, and never invent one or borrow one from another product. Give a size as its measurements, without claims such as generous or oversized. Before the first proposal for a product, check that its size, material and care are known, as far as they apply. If any is missing, ask the owner in chat and wait for the answer before proposing. A new proposal for the same product replaces the open one.",
 			parameters: Type.Object({
 				product_id: Type.String({ description: "Exact product_id from store_products." }),
 				description: Type.String({
@@ -65,7 +65,13 @@ function proposalTools(options: StoreReaderToolOptions): ToolDefinition<any>[] {
 					missing_facts: string[];
 				};
 				if (!Array.isArray(missing_facts) || missing_facts.length > 0) {
-					throw new Error("No card was made. Ask the owner for the missing facts and wait for their answer. Do not guess them.");
+					// Asking first is the expected path, so this is a normal result and not an error.
+					const result = {
+						ok: true,
+						card_made: false,
+						next: "No card was made, because facts are missing. If you have not asked the owner for them yet, ask now. Otherwise end your turn without another message. Wait for the owner's answer and do not guess.",
+					};
+					return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }], details: undefined };
 				}
 				return storeRequest(options, "/v1/store/propose", { product_id, description });
 			},

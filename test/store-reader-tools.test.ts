@@ -55,14 +55,14 @@ const proposalTools = createStoreReaderToolDefinitions({
 assert.deepEqual(proposalTools.map((tool) => tool.name), ["store_propose_description", "store_proposals"]);
 assert.match(proposalTools[0]!.description, /never invent/);
 const requestsBefore = requests.length;
-await assert.rejects(
-	() => proposalTools[0]!.execute(
-		"call",
-		{ product_id: "gid://shopify/Product/1", description: "New", missing_facts: ["size"] } as never,
-		undefined as never, undefined as never, undefined as never,
-	),
-	/No card was made. Ask the owner/,
+const noCard = await proposalTools[0]!.execute(
+	"call",
+	{ product_id: "gid://shopify/Product/1", description: "New", missing_facts: ["size"] } as never,
+	undefined as never, undefined as never, undefined as never,
 );
+const noCardText = JSON.stringify(noCard.content);
+assert.match(noCardText, /card_made[^,]*false/);
+assert.match(noCardText, /end your turn without another message/);
 assert.equal(requests.length, requestsBefore, "a proposal with missing facts never reaches Hostd");
 await proposalTools[0]!.execute(
 	"call",
