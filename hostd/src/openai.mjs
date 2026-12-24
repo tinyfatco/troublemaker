@@ -249,6 +249,61 @@ export class HostOpenAi {
 		this.store = store;
 		this.fetch = fetchImpl;
 		this.now = nowImpl;
+		this.waiting = [];
+	}
+
+	/**
+	 * Reserves a reply slot, waiting in arrival order when none is free. A request
+	 * held back only by its own agent or customer limit does not block the others.
+	 */
+	#reserveSlot(reserve, signal) {
+		return new Promise((resolve, reject) => {
+			const waiter = {
+				attempt: (final) => {
+					let reservation;
+					try {
+						reservation = reserve(final);
+					} catch (error) {
+						finish(reject, error);
+						return;
+					}
+					if (final || reservation.allowed || !reservation.busy) finish(resolve, reservation);
+				},
+			};
+			const abort = () => finish(reject, new OpenAiError(499, "openai_request_cancelled"));
+			const finish = (settle, value) => {
+				clearTimeout(deadline);
+				clearInterval(recheck);
+				signal?.removeEventListener("abort", abort);
+				const index = this.waiting.indexOf(waiter);
+				if (index >= 0) this.waiting.splice(index, 1);
+				settle(value);
+			};
+			const deadline = setTimeout(
+				() => waiter.attempt(true),
+				this.config.openAi.slotWaitSeconds * 1000,
+			);
+			// Expired leases free a slot without a completion to announce it.
+			const recheck = setInterval(() => this.#admitWaiting(), 1000);
+			if (signal?.aborted) {
+				abort();
+				return;
+			}
+			signal?.addEventListener("abort", abort, { once: true });
+			this.waiting.push(waiter);
+			this.#admitWaiting();
+		});
+	}
+
+	#admitWaiting() {
+		for (const waiter of [...this.waiting]) {
+			if (this.waiting.includes(waiter)) waiter.attempt(false);
+		}
+	}
+
+	#finishRequest(requestId, result) {
+		this.store.finishOpenAiRequest(requestId, result);
+		this.#admitWaiting();
 	}
 
 	async complete(target, contextId, body, signal) {
@@ -331,27 +386,30 @@ export class HostOpenAi {
 			);
 		}
 		const requestId = randomUUID();
-		const startedMilliseconds = this.now();
-		const startedAt = new Date(startedMilliseconds).toISOString();
 		const reservedMicrodollars = worstCaseOpenAiReservationMicrodollars(
 			model.id,
 			requestModel.maximumOutputTokens,
 		);
-		const reservation = this.store.reserveOpenAiRequest({
-			id: requestId,
-			targetId: target.id,
-			contextId,
-			model: model.id,
-			monthStartedAt: monthStart(startedMilliseconds),
-			observedAt: startedAt,
-			expiresAt: new Date(
-				startedMilliseconds + this.config.openAi.requestTimeoutMs + 5000,
-			).toISOString(),
-			reservedMicrodollars,
-			monthlySpendCapCents: this.config.openAi.monthlySpendCapCents,
-			maximumConcurrentPerContext: this.config.openAi.maximumConcurrentPerContext,
-			maximumConcurrentGlobal: this.config.openAi.maximumConcurrentGlobal,
-		});
+		const reservation = await this.#reserveSlot((final) => {
+			const startedMilliseconds = this.now();
+			return this.store.reserveOpenAiRequest({
+				id: requestId,
+				targetId: target.id,
+				contextId,
+				model: model.id,
+				monthStartedAt: monthStart(startedMilliseconds),
+				observedAt: new Date(startedMilliseconds).toISOString(),
+				expiresAt: new Date(
+					startedMilliseconds + this.config.openAi.requestTimeoutMs + 5000,
+				).toISOString(),
+				reservedMicrodollars,
+				monthlySpendCapCents: this.config.openAi.monthlySpendCapCents,
+				maximumConcurrentPerContext: this.config.openAi.maximumConcurrentPerContext,
+				maximumConcurrentPerCustomer: this.config.openAi.maximumConcurrentPerCustomer,
+				maximumConcurrentGlobal: this.config.openAi.maximumConcurrentGlobal,
+				recordBusy: final,
+			});
+		}, signal);
 		if (!reservation.allowed) {
 			throw new OpenAiError(429, reservation.code, reservation.code, {
 				retryAfterSeconds: reservation.retryAfterSeconds,
@@ -373,7 +431,7 @@ export class HostOpenAi {
 			});
 			return this.trackResponse(requestId, reservedMicrodollars, model, upstream);
 		} catch (error) {
-			this.store.finishOpenAiRequest(requestId, {
+			this.#finishRequest(requestId, {
 				status: "uncertain",
 				chargedMicrodollars: reservedMicrodollars,
 				completedAt: new Date(this.now()).toISOString(),
@@ -402,7 +460,7 @@ export class HostOpenAi {
 				&& collected.usage
 				&& collected.model === model.id
 				&& !cancelled;
-			this.store.finishOpenAiRequest(requestId, {
+			this.#finishRequest(requestId, {
 				status: exactResponse ? "settled" : "uncertain",
 				chargedMicrodollars: exactResponse
 					? openAiUsageMicrodollars(model.id, collected.usage)

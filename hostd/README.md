@@ -130,7 +130,9 @@ that capability for another relationship.
     "monthlySpendCapCents": 2500,
     "maximumOutputTokens": 32768,
     "maximumConcurrentPerContext": 1,
-    "maximumConcurrentGlobal": 6
+    "maximumConcurrentPerCustomer": 3,
+    "maximumConcurrentGlobal": 6,
+    "slotWaitSeconds": 120
   }
 }
 ```
@@ -146,6 +148,22 @@ substitution, thinking changes, and stateful response fields before contacting
 OpenAI. The runtime also disables provider retries. Workspace model settings
 cannot override the Hostd selection. Existing Workers AI configuration may
 remain in place, but it is not selected while `openAi` is configured.
+
+`maximumConcurrentGlobal` is how many model replies run at once across the whole
+host. It is separate from `scheduler.maxConcurrent`. `maximumConcurrentPerCustomer`
+bounds all agents routed to the same principal; it defaults to three, or to one
+less than the global limit when that is smaller, so one customer cannot take
+every slot. A reply that finds no free slot waits in arrival order for up to
+`slotWaitSeconds` (default `120`, maximum `300`) and is refused only after that
+with `429 openai_*_concurrency_limited`, which the chat shows as a plain request
+to send the message again. A reply held back by its own customer's limit does not
+delay anyone else's. Waiting reserves no spend. An exhausted monthly cap is
+refused as soon as a slot is free.
+
+Choose the global limit from the provider account's request and token rate limits
+and from the monthly cap, since every running reply holds its worst-case cost
+until it settles. Waiting replies use no extra container memory beyond the
+agents that are already awake.
 
 The monthly cap is a hard UTC-calendar-month reservation ledger in SQLite. Before
 each call, Hostd atomically reserves the selected model's published worst-case
@@ -1109,6 +1127,27 @@ by still-resident runtimes. Without the user session, Podman falls back to
 `cgroupfs` and may record `--memory` without placing the container in a
 distinct cgroup. Verify a live runtime's `/proc/<pid>/cgroup` and `memory.max`;
 do not infer enforcement from `podman inspect` alone.
+
+### Warm a new image before agents use it
+
+Hostd starts agents with `--userns=keep-id`. When the storage driver cannot remap
+file ownership at mount time (`podman info` reports `Supports shifting: false`),
+Podman makes an ownership-mapped copy of the image the first time it is used that
+way. The copy can take longer than Hostd's command timeout, and other Podman
+commands can stall while it runs, including those for agents on other images.
+
+Before pointing any target at a new image, in a quiet window with the scheduler
+drained and Hostd stopped:
+
+1. As the Hostd user, through the target's configured `engine`, start one
+   throwaway container with the same mapping:
+   `<engine> run --rm --network=none --userns=keep-id --entrypoint node <image> --version`.
+   Pulling, building or inspecting the image does not make the copy.
+2. Run the same command again and confirm it finishes in a few seconds.
+3. Only then change the target's `image`, start Hostd, and send one message to
+   an internal agent on that image before any customer uses it.
+
+Repeat this for every new image tag and after pruning image storage.
 
 See `config.example.json` for Rocket.Chat and
 `config.zulip.example.json` for the topic-free Zulip shape.

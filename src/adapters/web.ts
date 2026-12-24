@@ -5,6 +5,7 @@ import { createHash, randomUUID, timingSafeEqual } from "crypto";
 import { join } from "path";
 import { shouldSuppressAssistantSpeechEcho } from "../audio-feedback-guard.js";
 import * as log from "../log.js";
+import { replySlotErrorText } from "../reply-slot-error.js";
 import type { ChannelStore } from "../store.js";
 import {
 	slashCommandHandled,
@@ -111,7 +112,7 @@ export interface WebAdapterConfig {
 /**
  * SSE writer — sends events to the HTTP response as Server-Sent Events.
  */
-class SSEWriter {
+export class SSEWriter {
 	private res: ServerResponse;
 	private closed = false;
 	errorSent = false;
@@ -125,7 +126,9 @@ class SSEWriter {
 		if (this.closed) return;
 		if (event.type === "error") {
 			this.errorSent = true;
-			if (this.genericErrors) event = { type: "error", message: PRODUCT_APP_ERROR };
+			const busy = replySlotErrorText(String(event.message ?? ""));
+			if (busy) event = { type: "error", message: busy };
+			else if (this.genericErrors) event = { type: "error", message: PRODUCT_APP_ERROR };
 		}
 		try {
 			this.res.write(`data: ${JSON.stringify(event)}\n\n`);

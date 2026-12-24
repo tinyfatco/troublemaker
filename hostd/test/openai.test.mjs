@@ -47,7 +47,9 @@ function fixture(overrides = {}) {
 			monthlySpendCapCents: 2500,
 			maximumOutputTokens: 32_768,
 			maximumConcurrentPerContext: 1,
+			maximumConcurrentPerCustomer: 2,
 			maximumConcurrentGlobal: 2,
+			slotWaitSeconds: 0.05,
 			requestTimeoutMs: 10_000,
 			maximumRequestBytes: 64 * 1024,
 			...overrides,
@@ -557,6 +559,111 @@ test("OpenAI reservation cap and context/global concurrency fail closed before p
 		for (const controller of controllers) {
 			try { controller.close(); } catch { /* already cancelled */ }
 		}
+		closeFixture(state);
+	}
+});
+
+function replyGateway(state) {
+	const open = new Map();
+	const gateway = new HostOpenAi({
+		config: state.config,
+		store: state.store,
+		fetchImpl: async (_url, { body }) => new Response(new ReadableStream({
+			start(controller) { open.set(JSON.parse(body).input[0].content[0].text, controller); },
+		}), { status: 200, headers: { "content-type": "text/event-stream" } }),
+	});
+	const reply = async (contextId, name, signal) => {
+		const response = await gateway.complete(state.target, contextId, requestBody({
+			input: [{ role: "user", content: [{ type: "input_text", text: name }] }],
+		}), signal);
+		void response.text().catch(() => undefined);
+		return name;
+	};
+	const end = async (name) => {
+		open.get(name).close();
+		open.delete(name);
+		await new Promise((resolve) => setTimeout(resolve, 10));
+	};
+	return { gateway, open, reply, end };
+}
+
+function addAgents(state, principalHash, contextIds) {
+	state.store.database.prepare(
+		"INSERT INTO principals(id, created_at, last_seen_at) VALUES (?, ?, ?)",
+	).run(principalHash, "2026-08-15", "2026-08-15");
+	for (const contextId of contextIds) {
+		state.store.createContext({
+			id: contextId, targetId: state.target.id, driver: "oci",
+			runtimeName: contextId.replace(":", "-"), status: "running",
+		});
+		state.store.database.prepare(`
+			INSERT INTO routes(source, provider_thread_id, principal_hash, project_slug,
+				target_id, context_id, created_at, last_seen_at)
+			VALUES ('web-app', ?, ?, 'website', ?, ?, '2026-08-15', '2026-08-15')
+		`).run(contextId, principalHash, state.target.id, contextId);
+	}
+}
+
+const pause = () => new Promise((resolve) => setTimeout(resolve, 20));
+
+test("three agents messaged together all reply, and more messages than slots wait their turn", async () => {
+	const state = fixture({
+		monthlySpendCapCents: 100_000, slotWaitSeconds: 5,
+		maximumConcurrentGlobal: 4, maximumConcurrentPerCustomer: 3,
+	});
+	const crew = ["one", "two", "three", "four"].map((name) => `front-desk:crew-${name}`);
+	addAgents(state, "crew-owner", crew);
+	const { open, reply, end } = replyGateway(state);
+	try {
+		await Promise.all(crew.slice(0, 3).map((id) => reply(id, id)));
+		assert.equal(open.size, 3);
+
+		// The customer is at their limit, so their next reply waits; others do not.
+		const fourth = reply(crew[3], "fourth");
+		await reply(CONTEXT_A, "other-customer");
+		// Every slot is now taken.
+		const last = reply(CONTEXT_B, "last");
+		await pause();
+		assert.deepEqual([...open.keys()].sort(), [...crew.slice(0, 3), "other-customer"].sort());
+
+		await end(crew[0]);
+		assert.equal(await fourth, "fourth");
+		await pause();
+		assert.equal(open.has("last"), false);
+		await end("other-customer");
+		assert.equal(await last, "last");
+		assert.equal(state.store.openAiStatus(state.config.openAi).rejected, 0);
+	} finally {
+		for (const controller of open.values()) controller.close();
+		await pause();
+		closeFixture(state);
+	}
+});
+
+test("a reply that waits too long is refused once, and a cancelled one leaves the queue", async () => {
+	const state = fixture({
+		monthlySpendCapCents: 100_000, maximumConcurrentGlobal: 1, maximumConcurrentPerCustomer: 1,
+	});
+	const { gateway, open, reply, end } = replyGateway(state);
+	try {
+		await reply(CONTEXT_A, "first");
+		await assert.rejects(
+			reply(CONTEXT_B, "late"),
+			(error) => error?.status === 429 && error?.code === "openai_global_concurrency_limited",
+		);
+		assert.equal(state.store.openAiStatus(state.config.openAi).rejected, 1);
+
+		state.config.openAi.slotWaitSeconds = 5;
+		const controller = new AbortController();
+		const cancelled = reply(CONTEXT_B, "cancelled", controller.signal);
+		controller.abort();
+		await assert.rejects(cancelled, (error) => error?.code === "openai_request_cancelled");
+		assert.equal(gateway.waiting.length, 0);
+		await end("first");
+		assert.equal(open.size, 0);
+	} finally {
+		for (const controller of open.values()) controller.close();
+		await pause();
 		closeFixture(state);
 	}
 });
