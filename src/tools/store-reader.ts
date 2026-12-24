@@ -74,7 +74,7 @@ export function createStoreReaderToolDefinitions(options: StoreReaderToolOptions
 		defineTool({
 			name: "store_products",
 			label: "store_products",
-			description: `List products in the owner's connected store with their descriptions, options, prices and status. Use it to find thin or missing product details. ${SHARED}`,
+			description: `List products in the owner's connected store with their descriptions, options, prices and status. Archived products are left out. Use it to find thin or missing product details. ${SHARED}`,
 			parameters: Type.Object({}),
 			execute: async () => storeRequest(options, "/v1/store/products", {}),
 		}),

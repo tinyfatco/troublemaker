@@ -438,7 +438,7 @@ export class HostStoreReader {
 			ok: true,
 			store: shop.name,
 			currency: shop.currency,
-			products: nodes.map((product) => {
+			products: nodes.filter((product) => product?.status !== "ARCHIVED").map((product) => {
 				if (typeof product?.id !== "string") throw invalidResponse();
 				const variants = connection(product.variants);
 				const description = line(product.description, Number.MAX_SAFE_INTEGER);
