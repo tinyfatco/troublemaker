@@ -74,6 +74,7 @@ export const CONTEXT_CUSTODY_TABLES = Object.freeze([
 	"control_notifications",
 	"awareness_sequences",
 	"rocket_chat_posts",
+	"store_proposals",
 ]);
 
 export class HostStore {
@@ -817,6 +818,26 @@ export class HostStore {
 				UNIQUE(context_id, sequence),
 				FOREIGN KEY (context_id) REFERENCES contexts(id)
 			);
+
+			CREATE TABLE IF NOT EXISTS store_proposals (
+				id TEXT PRIMARY KEY,
+				context_id TEXT NOT NULL,
+				target_id TEXT NOT NULL,
+				store_id TEXT NOT NULL,
+				product_id TEXT NOT NULL,
+				product_title TEXT NOT NULL,
+				before_text TEXT NOT NULL,
+				before_sha256 TEXT NOT NULL,
+				before_formatted INTEGER NOT NULL,
+				after_text TEXT NOT NULL,
+				status TEXT NOT NULL,
+				created_at TEXT NOT NULL,
+				expires_at TEXT NOT NULL,
+				decided_at TEXT,
+				decided_by TEXT
+			);
+			CREATE UNIQUE INDEX IF NOT EXISTS store_proposals_one_open
+				ON store_proposals(context_id, store_id, product_id) WHERE status = 'open';
 		`);
 		this.migrate();
 		this.backfillRelationshipFunnels();

@@ -10,6 +10,7 @@ import {
 import { bearerMatches, contextCapability } from "./security.mjs";
 import { HostServiceMailbox, ServiceMailboxError } from "./service-mailbox.mjs";
 import { HostSites, HostSitesError } from "./sites.mjs";
+import { HostStoreProposals } from "./store-proposals.mjs";
 import { HostStoreReader, StoreReaderError } from "./store-reader.mjs";
 import { WorkersAiError } from "./workers-ai.mjs";
 
@@ -111,6 +112,7 @@ export function createHostServer({
 	loopGateway,
 	serviceMailboxGateway,
 	storeReaderGateway,
+	storeProposalsGateway,
 	sitesGateway,
 	workersAiGateway,
 	openAiGateway,
@@ -124,6 +126,8 @@ export function createHostServer({
 	const serviceMailbox = serviceMailboxGateway
 		|| (config.serviceMailbox ? new HostServiceMailbox(config) : null);
 	const storeReader = storeReaderGateway || (config.storeReader ? new HostStoreReader(config) : null);
+	const storeProposals = storeProposalsGateway
+		|| (storeReader && store?.database ? new HostStoreProposals(config, store, { reader: storeReader }) : null);
 	const sites = sitesGateway || (config.sites ? new HostSites({ config, store, routingKey }) : null);
 	return createServer(async (request, response) => {
 		const url = new URL(request.url || "/", `http://${request.headers.host || "localhost"}`);
@@ -454,9 +458,10 @@ export function createHostServer({
 				return;
 			}
 			const storeRead = request.method === "POST"
-				&& /^\/v1\/store\/(sales|stock|products)$/.exec(url.pathname)?.[1];
+				&& /^\/v1\/store\/(sales|stock|products|propose|history)$/.exec(url.pathname)?.[1];
 			if (storeRead) {
-				if (!storeReader) {
+				const gateway = ["propose", "history"].includes(storeRead) ? storeProposals : storeReader;
+				if (!gateway) {
 					json(response, 503, { error: "store_unavailable" });
 					return;
 				}
@@ -472,7 +477,7 @@ export function createHostServer({
 					return;
 				}
 				if (denyNonPhoneDuringMcpInstruction(store, mcp, contextId, response)) return;
-				json(response, 200, await storeReader[storeRead](target, contextId, body));
+				json(response, 200, await gateway[storeRead](target, contextId, body));
 				return;
 			}
 			if (request.method === "POST" && ["/v1/sites/create", "/v1/sites/deploy"].includes(url.pathname)) {

@@ -376,10 +376,19 @@ test("store configuration fails closed", async () => {
 		const { storeReader } = await load();
 		assert.equal(storeReader.storesById.get("example").clientSecret, "synthetic-client-secret");
 		assert.equal(storeReader.storesById.get("example").includeTestOrders, false);
+		assert.equal(storeReader.storesById.get("example").descriptionProposals, false);
+		for (const value of [true, false]) {
+			const loaded = await load((raw) => { raw.storeReader.stores[0].descriptionProposals = value; });
+			assert.equal(loaded.storeReader.storesById.get("example").descriptionProposals, value);
+		}
 		assert.equal(storeReader.grantsByContextId.get(contextId).storeId, "example");
 		for (const [change, expected] of [
 			[(raw) => { raw.storeReader.apiVersion = "unstable"; }, /dated stable version/],
 			[(raw) => { raw.storeReader.stores[0].shopDomain = "example.com"; }, /exact myshopify\.com hostname/],
+			...["true", 1, null].map((value) => [
+				(raw) => { raw.storeReader.stores[0].descriptionProposals = value; },
+				/descriptionProposals must be true or false/,
+			]),
 			[(raw) => { raw.storeReader.grants[0].storeId = "missing"; }, /unknown store/],
 			[(raw) => { raw.storeReader.grants[0].contextId = "other:relationship:example"; }, /exact context owned by its target/],
 			[(raw) => { raw.storeReader.grants.push({ ...raw.storeReader.grants[0] }); }, /cannot repeat a context/],

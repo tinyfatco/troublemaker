@@ -14,6 +14,7 @@ import {
 	resolveSiteDeploymentBindings,
 	resolveSiteFactory,
 } from "./site-deployment-binding.mjs";
+import { storeProposalsEnabled } from "./store-proposals.mjs";
 
 export function siteDeploymentBinding(config, store, target, contextId, routingKey, siteSlug) {
 	return resolveSiteDeploymentBinding(config, store, target, contextId, routingKey, siteSlug);
@@ -128,7 +129,8 @@ function storeReaderGrant(config, target, contextId) {
 }
 
 export function storeReaderRuntimeVersionSuffix(config, target, contextId) {
-	return storeReaderGrant(config, target, contextId) ? ":store-reader-v1" : "";
+	if (!storeReaderGrant(config, target, contextId)) return "";
+	return `:store-reader-v1${storeProposalsEnabled(config, target, contextId) ? ":store-proposals-v1" : ""}`;
 }
 
 /** The container gets a capability for Hostd's read routes, never a store key or address. */
@@ -137,6 +139,7 @@ export function storeReaderRuntimeEnvironment(config, target, contextId) {
 	return {
 		MOM_STORE_READER_URL: `http://${target.hostGateway}:${config.server.port}`,
 		MOM_STORE_READER_TOKEN: contextCapability(target.outboundToken, "store-reader", contextId),
+		...(storeProposalsEnabled(config, target, contextId) ? { MOM_STORE_PROPOSALS: "true" } : {}),
 	};
 }
 

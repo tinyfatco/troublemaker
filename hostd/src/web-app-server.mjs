@@ -15,6 +15,8 @@ import { readTranscriptSummary } from "./last-reply.mjs";
 import { HostRoutines, RoutineError } from "./routines.mjs";
 import { resolveContextRuntimeModel } from "./runtime-model.mjs";
 import { branchPreviewHostname } from "./sites.mjs";
+import { HostStoreProposals, storeProposalsEnabled } from "./store-proposals.mjs";
+import { StoreReaderError } from "./store-reader.mjs";
 import { WebAppAssertionVerifier, WebAppAuthError } from "./web-app-auth.mjs";
 
 const DEFAULT_WEB_APP_UI_DIRECTORY = fileURLToPath(new URL("../../ui/dist/", import.meta.url));
@@ -350,6 +352,8 @@ async function sessionPayload(state, claims, scope, holdsRun, routines) {
 			preview: sites.length > 0,
 			paint: paintAllowed(state, scope, sites),
 			routines,
+			approvals: scope.binding.role === "owner"
+				&& storeProposalsEnabled(state.config, scope.target, scope.route.contextId),
 		},
 	};
 }
@@ -814,6 +818,28 @@ async function handleRoutines(routines, scope, route, body) {
 	return [200, { ok: true }];
 }
 
+/** Only the signed-in owner sees or answers store proposals. The agent has no route here. */
+async function handleApprovals(approvals, state, scope, claims, route, body) {
+	const { target, route: { contextId } } = scope;
+	if (!approvals || !storeProposalsEnabled(state.config, target, contextId)) {
+		throw new WebAppRequestError(404, "approvals_not_available");
+	}
+	if (scope.binding.role !== "owner") throw new WebAppRequestError(403, "owner_required");
+	if (route === "approvals") return approvals.open(target, contextId);
+	let input;
+	try {
+		input = JSON.parse(body.toString("utf8"));
+	} catch {
+		throw new WebAppRequestError(400, "invalid_decision");
+	}
+	if (
+		!plainObject(input, ["id", "decision"])
+		|| typeof input.id !== "string"
+		|| !["yes", "no"].includes(input.decision)
+	) throw new WebAppRequestError(400, "invalid_decision");
+	return approvals.decide(target, contextId, input, claims.subject);
+}
+
 function requestedComputerControl(body) {
 	let parsed;
 	try {
@@ -885,6 +911,8 @@ const ROUTES = new Map([
 	["GET /v1/app/routines", "routines"],
 	["POST /v1/app/routines/create", "routines-create"],
 	["POST /v1/app/routines/delete", "routines-delete"],
+	["GET /v1/app/approvals", "approvals"],
+	["POST /v1/app/approvals/decide", "approvals-decide"],
 	["GET /v1/app/desktop/status", "desktop-status"],
 	["POST /v1/app/desktop/control", "desktop-control"],
 ]);
@@ -964,6 +992,7 @@ export function createWebAppServer(state, {
 	verifier,
 	uiDirectory = DEFAULT_WEB_APP_UI_DIRECTORY,
 	recordInterruptedTurn = recordInterruptedCanvasTurn,
+	approvals = state.config.storeReader ? new HostStoreProposals(state.config, state.store) : undefined,
 } = {}) {
 	if (!state.config.webApp) throw new Error("webApp is not configured");
 	const assertionVerifier = verifier ?? new WebAppAssertionVerifier(state.config.webApp);
@@ -1058,6 +1087,10 @@ export function createWebAppServer(state, {
 			if (route.startsWith("routines")) {
 				const [status, payload] = await handleRoutines(routines, scope, route, body);
 				json(response, status, payload);
+				return;
+			}
+			if (route.startsWith("approvals")) {
+				json(response, 200, await handleApprovals(approvals, state, scope, claims, route, body));
 				return;
 			}
 			if (route === "canvas-image") {
@@ -1213,7 +1246,7 @@ export function createWebAppServer(state, {
 				json(response, 401, { error: "unauthorized" });
 				return;
 			}
-			if (error instanceof WebAppRequestError || error instanceof RoutineError) {
+			if (error instanceof WebAppRequestError || error instanceof RoutineError || error instanceof StoreReaderError) {
 				json(response, error.status, { error: error.code });
 				return;
 			}

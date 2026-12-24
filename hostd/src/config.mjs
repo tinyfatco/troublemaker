@@ -1194,12 +1194,16 @@ function storeReaderConfig(raw, environment) {
 		if (store.includeTestOrders !== undefined && typeof store.includeTestOrders !== "boolean") {
 			throw new Error(`${label}.includeTestOrders must be true or false`);
 		}
+		if (store.descriptionProposals !== undefined && typeof store.descriptionProposals !== "boolean") {
+			throw new Error(`${label}.descriptionProposals must be true or false`);
+		}
 		return {
 			id,
 			shopDomain,
 			clientId: envSecret(store.clientIdEnv, `${label}.clientIdEnv`, environment),
 			clientSecret: envSecret(store.clientSecretEnv, `${label}.clientSecretEnv`, environment),
 			includeTestOrders: store.includeTestOrders === true,
+			descriptionProposals: store.descriptionProposals === true,
 		};
 	});
 	for (const key of ["id", "shopDomain"]) {

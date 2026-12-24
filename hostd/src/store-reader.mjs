@@ -56,6 +56,10 @@ const PRODUCTS_QUERY = `query StoreProducts($first: Int!, $after: String) {
 	}
 }`;
 
+const PRODUCT_QUERY = `query StoreProduct($id: ID!) {
+	product(id: $id) { id title status description descriptionHtml }
+}`;
+
 const ORDERS_QUERY = `query StoreOrders($first: Int!, $after: String, $search: String!) {
 	orders(first: $first, after: $after, query: $search, sortKey: PROCESSED_AT, reverse: true) {
 		pageInfo { hasNextPage endCursor }
@@ -432,6 +436,17 @@ export class HostStoreReader {
 			basis: "days_left is worked out at the last-30-day and last-7-day sales pace, and the shorter result is given. pace_days says which was used. It is an estimate, and null when nothing sold or no sales were available. It can read too high for items that were new or out of stock during those days.",
 			notice: NOTICE,
 		};
+	}
+
+	/** One product's exact current description, for a proposed change. */
+	async product(target, contextId, id) {
+		const store = exactStore(this.config, target, contextId);
+		const { product } = await this.query(store, PRODUCT_QUERY, { id }, "products");
+		if (!product || product.status === "ARCHIVED") throw new StoreReaderError(404, "product_not_found");
+		if (product.id !== id || typeof product.descriptionHtml !== "string" || typeof product.description !== "string") {
+			throw invalidResponse();
+		}
+		return { title: line(product.title), text: product.description, html: product.descriptionHtml };
 	}
 
 	async products(target, contextId) {
