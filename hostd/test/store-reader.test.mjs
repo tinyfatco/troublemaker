@@ -52,7 +52,7 @@ function makeConfig(store = {}) {
 
 const page = (nodes, endCursor) => ({ pageInfo: { hasNextPage: Boolean(endCursor), endCursor: endCursor ?? null }, nodes });
 const order = (daysAgo, amount, items = [], extra = {}) => ({
-	createdAt: new Date(NOW - daysAgo * DAY).toISOString(),
+	processedAt: new Date(NOW - daysAgo * DAY).toISOString(),
 	cancelledAt: null,
 	test: false,
 	currentTotalPriceSet: { shopMoney: { amount } },
@@ -139,6 +139,28 @@ test("sales compares two periods and leaves out cancelled and test orders", asyn
 	const testStore = new HostStoreReader(makeConfig({ includeTestOrders: true }), fake.options);
 	assert.deepEqual((await testStore.sales(target, contextId)).current, { orders: 3, total: "80.30" });
 	await assert.rejects(testStore.sales(target, contextId, { days: 31 }), { code: "days_invalid" });
+});
+
+test("orders count on the day of the sale, not the day they were imported", async () => {
+	const imported = { createdAt: new Date(NOW - DAY / 2).toISOString() };
+	const fake = fakeStore({
+		orders: [
+			order(2, "10.00", [item("v1", "Mug", 7)], imported),
+			order(10, "20.00", [item("v1", "Mug", 3)], imported),
+			order(45, "40.00", [item("v1", "Mug", 90)], imported),
+		],
+		variants: [variant("v1", "Mug", 5)],
+	});
+	const reader = new HostStoreReader(makeConfig(), fake.options);
+	const result = await reader.sales(target, contextId, { days: 7 });
+	assert.deepEqual(result.current, { orders: 1, total: "10.00" });
+	assert.deepEqual(result.previous, { orders: 1, total: "20.00" });
+	const { items: [mug] } = await reader.stock(target, contextId);
+	assert.deepEqual([mug.units_sold, mug.days_left], [10, 15]);
+	const { query, variables } = fake.calls.find(({ body }) => body?.query.includes("StoreOrders")).body;
+	assert.match(query, /sortKey: PROCESSED_AT/);
+	assert.doesNotMatch(query, /createdAt/);
+	assert.equal(variables.search, `processed_at:>='${new Date(NOW - 14 * DAY).toISOString()}'`);
 });
 
 test("queries never ask for customer details or changes", async () => {

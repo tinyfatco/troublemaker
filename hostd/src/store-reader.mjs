@@ -57,10 +57,10 @@ const PRODUCTS_QUERY = `query StoreProducts($first: Int!, $after: String) {
 }`;
 
 const ORDERS_QUERY = `query StoreOrders($first: Int!, $after: String, $search: String!) {
-	orders(first: $first, after: $after, query: $search, sortKey: CREATED_AT, reverse: true) {
+	orders(first: $first, after: $after, query: $search, sortKey: PROCESSED_AT, reverse: true) {
 		pageInfo { hasNextPage endCursor }
 		nodes {
-			createdAt cancelledAt test
+			processedAt cancelledAt test
 			currentTotalPriceSet { shopMoney { amount } }
 			lineItems(first: 10) {
 				pageInfo { hasNextPage }
@@ -299,23 +299,24 @@ export class HostStoreReader {
 			field: "orders",
 			pageSize: ORDER_PAGE_SIZE,
 			maximumPages: MAX_ORDER_PAGES,
-			variables: { search: `created_at:>='${new Date(start).toISOString()}'` },
+			variables: { search: `processed_at:>='${new Date(start).toISOString()}'` },
 			resource: "orders",
 		});
 		let complete = result.complete;
 		let testOrdersExcluded = 0;
 		const orders = [];
 		for (const order of result.nodes) {
-			const createdAt = Date.parse(order?.createdAt);
-			if (!Number.isFinite(createdAt)) throw invalidResponse();
-			if (createdAt < start || createdAt > end || order.cancelledAt) continue;
+			// When the sale happened. Imported orders all share a recent createdAt.
+			const processedAt = Date.parse(order?.processedAt);
+			if (!Number.isFinite(processedAt)) throw invalidResponse();
+			if (processedAt < start || processedAt > end || order.cancelledAt) continue;
 			if (order.test && !store.includeTestOrders) {
 				testOrdersExcluded += 1;
 				continue;
 			}
 			const items = connection(order.lineItems);
 			if (items.pageInfo.hasNextPage) complete = false;
-			orders.push({ createdAt, total: moneyUnits(order.currentTotalPriceSet), items: items.nodes });
+			orders.push({ processedAt, total: moneyUnits(order.currentTotalPriceSet), items: items.nodes });
 		}
 		return { orders, complete, testOrdersExcluded, end };
 	}
@@ -330,7 +331,7 @@ export class HostStoreReader {
 			orders: selected.length,
 			total: money(selected.reduce((sum, order) => sum + order.total, 0), shop.currency),
 		});
-		const current = orders.filter((order) => order.createdAt >= boundary);
+		const current = orders.filter((order) => order.processedAt >= boundary);
 		const units = new Map();
 		for (const item of current.flatMap((order) => order.items)) {
 			const key = item?.variant?.id ?? `${item?.title}\0${item?.variantTitle}`;
@@ -344,7 +345,7 @@ export class HostStoreReader {
 			currency: shop.currency,
 			days: period,
 			current: summarize(current),
-			previous: summarize(orders.filter((order) => order.createdAt < boundary)),
+			previous: summarize(orders.filter((order) => order.processedAt < boundary)),
 			top_products: [...units.values()].filter((row) => row.units > 0)
 				.sort((a, b) => b.units - a.units || a.product.localeCompare(b.product)).slice(0, 20),
 			test_orders_excluded: testOrdersExcluded,
