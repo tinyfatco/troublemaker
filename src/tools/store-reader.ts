@@ -60,16 +60,9 @@ export function createStoreReaderToolDefinitions(options: StoreReaderToolOptions
 		defineTool({
 			name: "store_stock",
 			label: "store_stock",
-			description: `Get available stock by product and location for the owner's connected store, with an estimate of the days left before each item runs out. Whenever you give a days-left number, say it is an estimate that may be too high if the item is new or was recently out of stock. If sales_rate is not "available", no estimate could be made. ${SHARED}`,
-			parameters: Type.Object({
-				days: Type.Optional(Type.Integer({
-					description: "Days of recent sales used for the estimate. Defaults to 30.",
-					minimum: 1,
-					maximum: 30,
-				})),
-			}),
-			execute: async (_id: string, input: unknown) =>
-				storeRequest(options, "/v1/store/stock", { days: (input as { days?: number }).days }),
+			description: `Get available stock by product and location for the owner's connected store, with an estimate of the days left before each item runs out. The estimate uses the faster of the last-30-day and last-7-day sales pace, given in pace_days. Whenever you give a days-left number, name the pace used and say it is an estimate that may be too high if the item is new or was recently out of stock. If sales_rate is not "available", no estimate could be made. ${SHARED}`,
+			parameters: Type.Object({}),
+			execute: async () => storeRequest(options, "/v1/store/stock", {}),
 		}),
 		defineTool({
 			name: "store_products",

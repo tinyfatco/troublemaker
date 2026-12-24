@@ -31,7 +31,7 @@ assert.deepEqual(requests.map(({ url }) => url), [
 ]);
 assert.deepEqual(requests.map(({ body }) => body), [
 	{ days: 14, context_id: "front-desk:relationship:example" },
-	{ days: 14, context_id: "front-desk:relationship:example" },
+	{ context_id: "front-desk:relationship:example" },
 	{ context_id: "front-desk:relationship:example" },
 ]);
 assert(requests.every(({ authorization }) => authorization === "Bearer synthetic-capability"));

@@ -8,7 +8,7 @@ const ORDER_PAGE_SIZE = 20;
 const MAX_VARIANT_PAGES = 25;
 const MAX_PRODUCT_PAGES = 20;
 const MAX_ORDER_PAGES = 50;
-const MAX_RATE_DAYS = 30;
+const PACE_DAYS = [30, 7];
 const DESCRIPTION_CHARACTERS = 1_500;
 
 export const STORE_READ_SCOPES = Object.freeze([
@@ -26,7 +26,7 @@ const SHOP_QUERY = `query StoreShop {
 }`;
 
 const STOCK_QUERY = `query StoreStock($first: Int!, $after: String) {
-	productVariants(first: $first, after: $after) {
+	productVariants(first: $first, after: $after, query: "-product_status:archived") {
 		pageInfo { hasNextPage endCursor }
 		nodes {
 			id title sku inventoryQuantity inventoryPolicy
@@ -43,7 +43,7 @@ const STOCK_QUERY = `query StoreStock($first: Int!, $after: String) {
 }`;
 
 const PRODUCTS_QUERY = `query StoreProducts($first: Int!, $after: String) {
-	products(first: $first, after: $after) {
+	products(first: $first, after: $after, query: "-status:archived") {
 		pageInfo { hasNextPage endCursor }
 		nodes {
 			id title status productType description totalInventory
@@ -355,9 +355,8 @@ export class HostStoreReader {
 		};
 	}
 
-	async stock(target, contextId, input = {}) {
+	async stock(target, contextId) {
 		const store = exactStore(this.config, target, contextId);
-		const rateDays = days(input.days, MAX_RATE_DAYS, MAX_RATE_DAYS);
 		const shop = await this.shop(store);
 		const { nodes, complete } = await this.pages(store, {
 			query: STOCK_QUERY,
@@ -369,13 +368,17 @@ export class HostStoreReader {
 		let sold;
 		let salesRate = "available";
 		try {
-			const result = await this.orders(store, rateDays);
+			const result = await this.orders(store, Math.max(...PACE_DAYS));
 			if (result.complete) {
-				sold = new Map();
-				for (const item of result.orders.flatMap((order) => order.items)) {
-					if (!item?.variant?.id || !Number.isInteger(item.currentQuantity)) continue;
-					sold.set(item.variant.id, (sold.get(item.variant.id) ?? 0) + item.currentQuantity);
-				}
+				sold = PACE_DAYS.map((paceDays) => {
+					const units = new Map();
+					const since = result.end - paceDays * DAY_MS;
+					for (const item of result.orders.filter((order) => order.processedAt >= since).flatMap((order) => order.items)) {
+						if (!item?.variant?.id || !Number.isInteger(item.currentQuantity)) continue;
+						units.set(item.variant.id, (units.get(item.variant.id) ?? 0) + item.currentQuantity);
+					}
+					return { paceDays, units };
+				});
 			} else {
 				salesRate = "store_orders_incomplete";
 			}
@@ -389,7 +392,11 @@ export class HostStoreReader {
 			const tracked = variant.inventoryItem.tracked === true;
 			const onHand = tracked && Number.isInteger(variant.inventoryQuantity) ? variant.inventoryQuantity : null;
 			const levels = connection(variant.inventoryItem.inventoryLevels);
-			const unitsSold = sold ? sold.get(variant.id) ?? 0 : null;
+			// Use the faster pace: running out early is the costlier mistake.
+			const paces = (sold ?? []).map(({ paceDays, units }) => ({ paceDays, units: units.get(variant.id) ?? 0 }));
+			const fastest = paces.filter(({ units }) => units > 0)
+				.sort((a, b) => b.units / b.paceDays - a.units / a.paceDays)[0];
+			const unitsSold = (paceDays) => paces.find((pace) => pace.paceDays === paceDays)?.units ?? null;
 			return {
 				product: line(variant.product.title),
 				variant: line(variant.title),
@@ -398,10 +405,12 @@ export class HostStoreReader {
 				tracked,
 				available: onHand,
 				sells_when_out: variant.inventoryPolicy === "CONTINUE",
-				units_sold: unitsSold,
-				days_left: onHand === null || !unitsSold
+				units_sold_30_days: unitsSold(30),
+				units_sold_7_days: unitsSold(7),
+				days_left: onHand === null || !fastest
 					? null
-					: Math.max(0, Math.floor((onHand * rateDays) / unitsSold)),
+					: Math.max(0, Math.floor((onHand * fastest.paceDays) / fastest.units)),
+				pace_days: onHand === null || !fastest ? null : fastest.paceDays,
 				locations: tracked ? levels.nodes.map((level) => ({
 					name: line(level?.location?.name),
 					available: level?.quantities?.find((entry) => entry?.name === "available")?.quantity ?? null,
@@ -420,7 +429,7 @@ export class HostStoreReader {
 			items,
 			complete,
 			sales_rate: salesRate,
-			basis: `days_left is available stock divided by average daily units sold over the last ${rateDays} days. It is an estimate, and null when there is no sales rate. It reads too high for items that were new or out of stock during those days, because it divides by all ${rateDays} days.`,
+			basis: "days_left is worked out at the last-30-day and last-7-day sales pace, and the shorter result is given. pace_days says which was used. It is an estimate, and null when nothing sold or no sales were available. It can read too high for items that were new or out of stock during those days.",
 			notice: NOTICE,
 		};
 	}

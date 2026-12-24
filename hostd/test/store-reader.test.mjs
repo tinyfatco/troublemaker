@@ -156,7 +156,7 @@ test("orders count on the day of the sale, not the day they were imported", asyn
 	assert.deepEqual(result.current, { orders: 1, total: "10.00" });
 	assert.deepEqual(result.previous, { orders: 1, total: "20.00" });
 	const { items: [mug] } = await reader.stock(target, contextId);
-	assert.deepEqual([mug.units_sold, mug.days_left], [10, 15]);
+	assert.deepEqual([mug.units_sold_30_days, mug.units_sold_7_days, mug.days_left, mug.pace_days], [10, 7, 5, 7]);
 	const { query, variables } = fake.calls.find(({ body }) => body?.query.includes("StoreOrders")).body;
 	assert.match(query, /sortKey: PROCESSED_AT/);
 	assert.doesNotMatch(query, /createdAt/);
@@ -171,6 +171,9 @@ test("queries never ask for customer details or changes", async () => {
 	await reader.products(target, contextId);
 	const queries = fake.calls.filter(({ body }) => body).map(({ body }) => body.query).join("\n");
 	assert.doesNotMatch(queries, /mutation|customer|email|phone|address|note/i);
+	// Archived products must not use up the page limit.
+	assert.match(queries, /products\(first: \$first, after: \$after, query: "-status:archived"\)/);
+	assert.match(queries, /productVariants\(first: \$first, after: \$after, query: "-product_status:archived"\)/);
 });
 
 test("customer details never reach the output, even if Shopify sends them", async () => {
@@ -190,14 +193,17 @@ test("customer details never reach the output, even if Shopify sends them", asyn
 	const sales = await reader.sales(target, contextId);
 	const stock = await reader.stock(target, contextId);
 	assert.equal(sales.current.orders, 1);
-	assert.equal(stock.items[0].units_sold, 2);
+	assert.equal(stock.items[0].units_sold_30_days, 2);
 	const output = JSON.stringify([sales, stock, await reader.products(target, contextId), fake.logs]);
 	assert.doesNotMatch(output, /sample.?buyer|example\.com|5550100|customer-1|Example Street/i);
 });
 
 test("stock estimates days left and puts the soonest to run out first", async () => {
 	const fake = fakeStore({
-		orders: [order(5, "10.00", [item("v2", "Throw", 30), item("v3", "Lamp", 6)])],
+		orders: [
+			order(5, "10.00", [item("v2", "Throw", 14), item("v3", "Lamp", 1)]),
+			order(20, "10.00", [item("v2", "Throw", 16), item("v3", "Lamp", 29)]),
+		],
 		variants: [
 			variant("v1", "Quiet", 3),
 			variant("v3", "Lamp", 10),
@@ -208,8 +214,15 @@ test("stock estimates days left and puts the soonest to run out first", async ()
 	});
 	const result = await new HostStoreReader(makeConfig(), fake.options).stock(target, contextId);
 	assert.deepEqual(
-		result.items.map(({ product, available, units_sold, days_left }) => [product, available, units_sold, days_left]),
-		[["Throw", 6, 30, 6], ["Lamp", 10, 6, 50], ["Quiet", 3, 0, null], ["Gift card", null, 0, null]],
+		result.items.map((entry) => [
+			entry.product, entry.available, entry.units_sold_30_days, entry.units_sold_7_days, entry.days_left, entry.pace_days,
+		]),
+		[
+			["Throw", 6, 30, 14, 3, 7],
+			["Lamp", 10, 30, 1, 10, 30],
+			["Quiet", 3, 0, 0, null, null],
+			["Gift card", null, 0, 0, null, null],
+		],
 	);
 	assert.deepEqual(result.items[0].locations, [{ name: "Main room", available: 6 }]);
 	assert.equal(result.sales_rate, "available");
@@ -233,7 +246,8 @@ test("stock and products still work when Shopify refuses order access", async ()
 	const reader = new HostStoreReader(makeConfig(), fake.options);
 	const stock = await reader.stock(target, contextId);
 	assert.equal(stock.items[0].available, 4);
-	assert.equal(stock.items[0].units_sold, null);
+	assert.equal(stock.items[0].units_sold_30_days, null);
+	assert.equal(stock.items[0].units_sold_7_days, null);
 	assert.equal(stock.items[0].days_left, null);
 	assert.equal(stock.sales_rate, "store_orders_access_denied");
 	const { products } = await reader.products(target, contextId);
